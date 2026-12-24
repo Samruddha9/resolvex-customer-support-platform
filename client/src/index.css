@@ -1,0 +1,143 @@
+@import "tailwindcss";
+@import "@fontsource/inter/400.css";
+@import "@fontsource/inter/500.css";
+@import "@fontsource/inter/600.css";
+
+@theme {
+  /* Brand colors */
+  --color-primary: #2563eb;
+  --color-on-primary: #ffffff;
+  --color-primary-hover: #1d4ed8;
+  --color-primary-navy: #10243a;
+  --color-on-primary-navy: #ffffff;
+  --color-soft-blue: #60a5fa;
+  --color-on-soft-blue: #0f172a;
+  --color-pale-blue: #dbeafe;
+  --color-on-pale-blue: #10243a;
+
+  /* Neutrals */
+  --color-surface: #f8fafc;
+  --color-on-surface: #0f172a;
+  --color-card: #ffffff;
+  --color-on-card: #0f172a;
+  --color-subtle: #f1f5f9;
+  --color-on-subtle: #0f172a;
+  --color-secondary-text: #64748b;
+  --color-border: #e2e8f0;
+  --color-border-strong: #cbd5e1;
+
+  /* Ticket status colors */
+  --color-status-open: #2563eb;
+  --color-status-open-bg: #dbeafe;
+  --color-status-open-text: #1e40af;
+  --color-status-progress: #7c3aed;
+  --color-status-progress-bg: #ede9fe;
+  --color-status-progress-text: #5b21b6;
+  --color-status-waiting: #d97706;
+  --color-status-waiting-bg: #fef3c7;
+  --color-status-waiting-text: #92400e;
+  --color-status-resolved: #16a34a;
+  --color-status-resolved-bg: #dcfce7;
+  --color-status-resolved-text: #166534;
+  --color-status-urgent: #dc2626;
+  --color-on-status-urgent: #ffffff;
+  --color-status-urgent-bg: #fee2e2;
+  --color-status-urgent-text: #991b1b;
+
+  /* Internal note colors */
+  --color-note-bg: #fffbeb;
+  --color-note-border: #fde68a;
+  --color-note-text: #78350f;
+
+  /* Priority accent (urgent uses status-urgent) */
+  --color-priority-low: #64748b;
+  --color-priority-medium: #2563eb;
+  --color-priority-high: #d97706;
+
+  /* Typography */
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-page: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-section: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-card: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-label: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-support: "Inter", ui-sans-serif, system-ui, sans-serif;
+
+  --text-page-heading: 28px;
+  --text-page-heading--line-height: 36px;
+  --text-page-heading--letter-spacing: -0.5px;
+  --text-page-heading--font-weight: 600;
+  --text-page-heading-mobile: 24px;
+  --text-page-heading-mobile--line-height: 32px;
+  --text-page-heading-mobile--letter-spacing: -0.3px;
+  --text-page-heading-mobile--font-weight: 600;
+  --text-section-heading: 20px;
+  --text-section-heading--line-height: 28px;
+  --text-section-heading--letter-spacing: -0.25px;
+  --text-section-heading--font-weight: 600;
+  --text-card-heading: 16px;
+  --text-card-heading--line-height: 24px;
+  --text-card-heading--letter-spacing: -0.1px;
+  --text-card-heading--font-weight: 600;
+  --text-body-lg: 16px;
+  --text-body-lg--line-height: 24px;
+  --text-body-lg--font-weight: 400;
+  --text-body-md: 14px;
+  --text-body-md--line-height: 20px;
+  --text-body-md--font-weight: 400;
+  --text-body-medium: 14px;
+  --text-body-medium--line-height: 20px;
+  --text-body-medium--font-weight: 500;
+  --text-label-lg: 14px;
+  --text-label-lg--line-height: 20px;
+  --text-label-lg--font-weight: 600;
+  --text-support-md: 13px;
+  --text-support-md--line-height: 18px;
+  --text-support-md--font-weight: 400;
+  --text-support-sm: 12px;
+  --text-support-sm--line-height: 16px;
+  --text-support-sm--font-weight: 500;
+
+  /* Spacing scale */
+  --spacing-space-1: 4px;
+  --spacing-space-2: 8px;
+  --spacing-space-3: 12px;
+  --spacing-space-4: 16px;
+  --spacing-space-6: 24px;
+  --spacing-space-8: 32px;
+  --spacing-space-12: 48px;
+
+  /* Radii */
+  --radius-sm: 4px;
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --radius-panel: 16px;
+  --radius-full: 9999px;
+
+  /* Elevation */
+  --shadow-subtle: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--color-surface);
+  color: var(--color-on-surface);
+  font-size: var(--text-body-md);
+  line-height: var(--text-body-md--line-height);
+}
+
+/* Visible focus indicator for accessibility */
+:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+/* Respect reduced-motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

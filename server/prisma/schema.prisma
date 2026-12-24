@@ -1,0 +1,86 @@
+// ResolveX — Prisma schema.
+// Phase 3: Authentication & Workspace Foundation models.
+// See docs/Business-Decisions.md (Phase 3 decisions) and docs/Architecture.md section 6.2.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserStatus {
+  ACTIVE
+  DEACTIVATED
+}
+
+enum MembershipRole {
+  OWNER
+  AGENT
+}
+
+enum MembershipStatus {
+  ACTIVE
+  DEACTIVATED
+}
+
+model Business {
+  id           String       @id @default(cuid())
+  name         String
+  slug         String       @unique
+  supportEmail String?
+  createdAt    DateTime     @default(now())
+  memberships  Membership[]
+}
+
+model User {
+  id           String              @id @default(cuid())
+  email        String              @unique
+  name         String
+  passwordHash String
+  status       UserStatus          @default(ACTIVE)
+  createdAt    DateTime            @default(now())
+  memberships  Membership[]
+  sessions     Session[]
+  resetTokens  PasswordResetToken[]
+}
+
+model Membership {
+  id         String           @id @default(cuid())
+  business   Business         @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  businessId String
+  user       User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId     String
+  role       MembershipRole
+  status     MembershipStatus @default(ACTIVE)
+  createdAt  DateTime         @default(now())
+
+  @@unique([businessId, userId])
+  @@index([userId])
+}
+
+model Session {
+  id        String    @id @default(cuid())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}

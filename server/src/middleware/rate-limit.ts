@@ -1,0 +1,20 @@
+import { Request, Response, NextFunction } from "express";
+import { rateLimit } from "express-rate-limit";
+import { AppError } from "./error-handler";
+
+function tooManyRequests(_req: Request, _res: Response, next: NextFunction): void {
+  next(new AppError(429, "RATE_LIMITED", "Too many requests. Please try again later."));
+}
+
+const base = {
+  windowMs: 15 * 60 * 1000,
+  standardHeaders: true as const,
+  legacyHeaders: false,
+  handler: tooManyRequests,
+};
+
+/** Strict limiter for credential endpoints: 10 requests / 15 min / IP. */
+export const authLimiter = rateLimit({ ...base, limit: 10 });
+
+/** Tighter limiter for password reset requests: 5 / 15 min / IP. */
+export const resetLimiter = rateLimit({ ...base, limit: 5 });
