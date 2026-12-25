@@ -95,6 +95,8 @@ Tasks:
 
 **Objective:** Implement user and customer administration.
 
+**Status:** Phase 4A/4B (Team Management backend + frontend) implemented per the approved Phase 4 Team Management Contract — `Business-Decisions.md` Section 5; verified end-to-end with 40/40 Playwright E2E tests. Phase 4C (Customer Management backend) and Phase 4D (Customer Management frontend integration) implemented per the approved Customer Management Contract — `Business-Decisions.md` Section 6; backend verified with 149/149 server tests, frontend verified with lint/typecheck/build and independent stage audits. Customer Management E2E coverage and component-level tests remain optional follow-ups.
+
 Tasks:
 - Invite team members.
 - Accept team invitations.

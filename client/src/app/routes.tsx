@@ -4,6 +4,7 @@ import LoginScreen from "../features/authentication/LoginScreen";
 import RegisterScreen from "../features/authentication/RegisterScreen";
 import ForgotPasswordScreen from "../features/authentication/ForgotPasswordScreen";
 import ResetPasswordScreen from "../features/authentication/ResetPasswordScreen";
+import AcceptInvitationScreen from "../features/authentication/AcceptInvitationScreen";
 import BusinessDashboardScreen from "../features/dashboard/BusinessDashboardScreen";
 import AgentDashboardScreen from "../features/agent-dashboard/AgentDashboardScreen";
 import TicketInboxScreen from "../features/tickets/TicketInboxScreen";
@@ -28,6 +29,8 @@ export const routes: RouteDef[] = [
   { path: "/forgot-password", layout: "auth", component: ForgotPasswordScreen, guard: "guest" },
   // Unguarded: accessible to both authenticated and unauthenticated users.
   { path: "/reset-password", layout: "auth", component: ResetPasswordScreen },
+  // Public invitation acceptance — token arrives via ?token= query param.
+  { path: "/accept-invitation", layout: "auth", component: AcceptInvitationScreen },
 
   // Internal workspace (protected)
   { path: "/dashboard", layout: "dashboard", component: BusinessDashboardScreen, guard: "protected" },

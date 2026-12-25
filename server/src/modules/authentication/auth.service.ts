@@ -1,9 +1,10 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/prisma";
+import { createSessionRecord } from "../../lib/sessions";
 import { generateToken, hashToken } from "../../lib/tokens";
 import { hashPassword, verifyPassword } from "../../lib/passwords";
 import { uniqueWorkspaceSlug } from "../../lib/slugs";
-import { env, sessionTtlMs, resetTokenTtlMs } from "../../config/env";
+import { env, resetTokenTtlMs } from "../../config/env";
 import { AppError } from "../../middleware/error-handler";
 import type {
   RegisterInput,
@@ -11,8 +12,6 @@ import type {
   ForgotPasswordInput,
   ResetPasswordInput,
 } from "./auth.schemas";
-
-type Tx = Prisma.TransactionClient;
 
 const INVALID_CREDENTIALS = () =>
   new AppError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
@@ -32,22 +31,6 @@ interface SessionResult {
   user: { id: string; email: string; name: string };
   business: { id: string; name: string; slug: string };
   membership: { id: string; role: string };
-}
-
-async function createSessionRecord(
-  tx: Tx | typeof prisma,
-  userId: string
-): Promise<{ token: string; sessionId: string }> {
-  const token = generateToken();
-  const session = await tx.session.create({
-    data: {
-      userId,
-      tokenHash: hashToken(token),
-      expiresAt: new Date(Date.now() + sessionTtlMs),
-    },
-    select: { id: true },
-  });
-  return { token, sessionId: session.id };
 }
 
 function publicUser(user: { id: string; email: string; name: string }) {

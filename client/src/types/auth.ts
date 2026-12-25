@@ -17,11 +17,18 @@ export interface AuthMembership {
   role: MembershipRole;
 }
 
-/** Successful auth payload returned by register/login and GET /auth/me. */
+/**
+ * Successful auth payload returned by register/login, invitation acceptance,
+ * and GET /auth/me.
+ *
+ * `business` and `membership` are nullable because /auth/me returns null for
+ * both when the user has no ACTIVE workspace membership (e.g. after membership
+ * deactivation). Register/login/acceptance always return non-null values.
+ */
 export interface AuthSession {
   user: AuthUser;
-  business: AuthBusiness;
-  membership: AuthMembership;
+  business: AuthBusiness | null;
+  membership: AuthMembership | null;
 }
 
 export interface ForgotPasswordResponse {

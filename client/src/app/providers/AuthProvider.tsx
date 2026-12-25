@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { authService } from "../../services/auth";
+import { teamService } from "../../services/team";
 import { ApiError } from "../../services/api";
 import type {
   AuthBusiness,
@@ -16,6 +17,7 @@ import type {
   AuthUser,
 } from "../../types/auth";
 import type { LoginInput, RegisterInput } from "../../services/auth";
+import type { AcceptInvitationInput } from "../../types/team";
 
 export type AuthStatus = "loading" | "authed" | "guest" | "error";
 
@@ -26,6 +28,8 @@ interface AuthContextValue {
   membership: AuthMembership | null;
   login: (input: LoginInput) => Promise<void>;
   register: (input: RegisterInput) => Promise<void>;
+  /** Accepts a workspace invitation; the backend sets the session cookie and returns the auth payload. */
+  acceptInvitation: (input: AcceptInvitationInput) => Promise<void>;
   logout: () => Promise<void>;
   /** Re-runs /auth/me initialization after an "error" status. */
   retry: () => void;
@@ -72,6 +76,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setStatus("authed");
   }, []);
 
+  const acceptInvitation = useCallback(async (input: AcceptInvitationInput) => {
+    // Successful acceptance auto-authenticates: adopt the returned session.
+    const s = await teamService.acceptInvitation(input);
+    setSession(s);
+    setStatus("authed");
+  }, []);
+
   const logout = useCallback(async () => {
     // Only clear local state if the server confirms revocation.
     await authService.logout();
@@ -92,10 +103,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       membership: session?.membership ?? null,
       login,
       register,
+      acceptInvitation,
       logout,
       retry,
     }),
-    [status, session, login, register, logout, retry]
+    [status, session, login, register, acceptInvitation, logout, retry]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -4,9 +4,9 @@ ResolveX is a multi-tenant customer support workspace designed for small and med
 
 The platform aims to centralize customer requests, ticket management, team collaboration, SLA tracking, reporting, and customer self-service through a branded support portal.
 
-**Project status:** Phases 1–3 complete (foundation, frontend design integration, and authentication).
+**Project status:** Phases 1–4 complete. Team Management and Customer Management are implemented across the backend and frontend. Ticket management and subsequent business workflows remain planned for later phases.
 
-Authentication is functional end-to-end. The remaining application screens are currently high-fidelity UI demonstrations using fictional sample data. Backend implementation for those features is planned across Phases 4–12.
+ResolveX is an actively developed portfolio project. Although its authentication, team management, and customer management workflows are implemented and tested, the complete platform is not yet production-ready.
 
 ## Problem
 
@@ -16,7 +16,7 @@ ResolveX is designed to address these problems through a centralized support wor
 
 ## Key Features
 
-### Implemented — Phase 3
+### Implemented — Phase 3: Authentication and Workspace Foundation
 
 - Business registration with automatic workspace and owner account creation.
 - Email/password authentication.
@@ -32,15 +32,73 @@ ResolveX is designed to address these problems through a centralized support wor
 - Authentication middleware foundation, including `requireAuth` and `requireRole`.
 - Public customer portal route shells.
 
-### UI Demonstration — Phase 2
+### Implemented — Phase 4A: Team Management Backend
 
-The following screens are implemented as frontend experiences using fictional sample data. They are not yet connected to fully implemented backend business workflows.
+- Owner-only team directory (`GET /api/v1/team`) with members and pending invitations.
+- AGENT invitation creation, resend, and revocation with seven-day expiry.
+- Cryptographically secure invitation tokens stored only as SHA-256 hashes.
+- Deterministic duplicate-pending rejection and database-enforced pending uniqueness.
+- Public, rate-limited invitation acceptance for new signups and existing accounts.
+- Atomic invitation acceptance with membership, session, and audit creation.
+- Agent membership activation and deactivation scoped to the workspace.
+- Immutable owner memberships and last-active-owner protection.
+- Tenant isolation: every team operation is bound to the authenticated membership's workspace.
+- Audit logging for invitation and membership lifecycle events.
+
+### Implemented — Phase 4B: Team Management Frontend
+
+- Real `/team` overview integration with backend members and pending invitations.
+- OWNER-only team management actions: invitation creation, resend, revoke, and agent activation/deactivation.
+- Invitation URL display, copy, and dismiss handling based on backend responses.
+- Public invitation acceptance screen supporting new-account signup and existing-account flows, with authenticated session adoption.
+- Playwright E2E verification: 40/40 tests passing.
+
+### Implemented — Phase 4C: Customer Management Backend
+
+- Workspace-scoped customer records.
+- Customer creation, detail retrieval, updates, archiving, and restoration.
+- Server-side case-insensitive partial search by customer name and email.
+- Server-side pagination with bounded page sizes.
+- Workspace-scoped email uniqueness.
+- OWNER and AGENT role-based access control.
+- OWNER-only access to archived customer records and internal notes.
+- Archived customers excluded from the default customer directory.
+- Internal notes excluded from list responses and AGENT detail responses.
+- Transactional audit logging for customer lifecycle events.
+- Workspace isolation and cross-tenant access protection.
+- Dedicated customer mutation rate limiting.
+
+### Implemented — Phase 4D: Customer Management Frontend
+
+- Customer directory integrated with the backend.
+- Server-side search and pagination.
+- Customer detail retrieval and profile display.
+- OWNER-only customer creation and editing.
+- OWNER-only customer archiving and restoration with confirmation.
+- OWNER-only archived-customer filtering.
+- Internal notes visible and editable only by OWNER users.
+- AGENT read-only customer directory.
+- Loading, error, retry, populated, and empty states.
+- Honest placeholders for ticket history and last interaction until genuine ticket data is implemented.
+- Preserved the approved customer-management screen design.
+
+### Implemented — Phase 4 Quality and Accessibility Follow-ups
+
+- Vitest component-testing foundation with React Testing Library.
+- 55/55 frontend component/helper tests passing across six files.
+- Modal initial focus management.
+- Keyboard focus trapping and focus restoration for modals.
+- Keyboard-accessible customer table selection.
+- Extracted customer form validation and payload conversion helpers with dedicated unit tests.
+- Customer E2E verification: 11/11 tests passing.
+
+### UI Demonstrations — Phase 2
+
+The following screens have frontend experiences based on the original design system. Their complete backend business workflows remain planned:
 
 - Business dashboard.
 - Agent dashboard.
 - Ticket inbox, ticket details, and ticket creation.
-- Customer management.
-- Team management.
 - Reports and analytics.
 - Notifications.
 - SLA settings.
@@ -48,11 +106,13 @@ The following screens are implemented as frontend experiences using fictional sa
 - Workspace settings.
 - Customer support portal, request submission, and ticket tracking screens.
 
-### Planned — Phases 4–12
+Customer Management and Team Management are not merely UI demonstrations; their implemented workflows are described above.
 
-- Team invitations, agent management, and role-based authorization.
-- Customer records and ticket history.
+### Planned — Phases 5–12
+
 - Ticket creation, updates, assignment, and internal notes.
+- Ticket lifecycle and status management.
+- Customer-ticket relationships and ticket history.
 - Customer portal backend and ticket submission.
 - Customer ticket tracking and status updates.
 - Notifications and real-time updates.
@@ -60,8 +120,7 @@ The following screens are implemented as frontend experiences using fictional sa
 - SLA engine and automated tracking.
 - Canned response backend.
 - Workspace settings and integrations.
-- Password-reset email delivery.
-- Full QA hardening and deployment.
+- Additional QA hardening and deployment.
 
 ## Tech Stack
 
@@ -74,7 +133,8 @@ The following screens are implemented as frontend experiences using fictional sa
 | Database | PostgreSQL, Prisma 6 |
 | Validation | Zod |
 | Authentication | Argon2id password hashing, server-side sessions |
-| API Testing | Vitest, Supertest |
+| Backend Testing | Vitest, Supertest |
+| Frontend Component Testing | Vitest, React Testing Library, user-event, jsdom |
 | E2E Testing | Playwright, Chromium |
 
 ## Architecture
@@ -89,14 +149,16 @@ ResolveX follows a modular monolith architecture.
 - Authentication context and protected route handling.
 - Reusable layouts and shared UI components.
 - Feature-oriented screen organization.
+- Dedicated service and type layers for backend integrations.
 
 ### Backend
 
 - Express API with TypeScript.
 - Modular backend structure.
-- Authentication and health modules.
+- Authentication, health, team, and customer modules.
 - Centralized middleware for authentication, authorization, rate limiting, and error handling.
 - Prisma ORM for PostgreSQL access.
+- Workspace-scoped authorization and data access.
 
 ### Repository Structure
 
@@ -106,24 +168,23 @@ ResolveX/
 │   ├── e2e/                 # Playwright E2E tests
 │   ├── src/
 │   │   ├── app/             # Application shell and routing
+│   │   ├── components/      # Shared UI components
 │   │   ├── features/        # Application screens and features
 │   │   ├── layouts/         # Auth, dashboard, portal layouts
-│   │   ├── services/        # API client
+│   │   ├── services/        # API services
+│   │   ├── test/            # Frontend test setup
 │   │   └── data/            # Fictional sample data
 │   └── package.json
-│
 ├── server/
 │   ├── prisma/              # Prisma schema and migrations
 │   ├── src/
 │   │   ├── middleware/      # Authentication and shared middleware
-│   │   ├── modules/         # Backend modules
+│   │   ├── modules/         # Authentication, team, customer modules
 │   │   └── server.ts
 │   ├── tests/               # Unit and integration tests
 │   └── package.json
-│
 ├── design/
 │   └── stitch-exports/      # Original 18 Stitch design exports
-│
 ├── docs/
 │   ├── PRD.md
 │   ├── Architecture.md
@@ -131,13 +192,29 @@ ResolveX/
 │   ├── Design.md
 │   ├── Phases.md
 │   └── Rules.md
-│
 └── README.md
 ```
 
 API base path: `/api/v1`
 
+### API Endpoints
+
 Authentication endpoints are grouped under `/api/v1/auth/*`.
+
+Team management endpoints are grouped under `/api/v1/team/*`.
+
+Customer management endpoints:
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/api/v1/customers` | List, search, filter, and paginate customers |
+| GET | `/api/v1/customers/:customerId` | Retrieve customer details |
+| POST | `/api/v1/customers` | Create a customer |
+| PATCH | `/api/v1/customers/:customerId` | Update a customer |
+| POST | `/api/v1/customers/:customerId/archive` | Archive a customer |
+| POST | `/api/v1/customers/:customerId/restore` | Restore an archived customer |
+
+Customer and team endpoints enforce workspace-scoped authorization. Mutation permissions are enforced by the backend.
 
 API errors use a consistent error envelope:
 
@@ -310,6 +387,8 @@ The test environment file is ignored by Git, just like other `.env` files. Every
 
 ## Testing
 
+The following are the latest verified results for the completed Phase 4 implementation.
+
 ### Backend — Vitest
 
 ```powershell
@@ -319,9 +398,16 @@ npm run typecheck
 npm run build
 ```
 
-The backend suite currently contains 95 passing unit and integration tests.
+**Verified result: 149/149 passing unit and integration tests.**
 
-`npm test` runs Vitest only.
+### Frontend — Component and Helper Tests
+
+```powershell
+cd client
+npm test
+```
+
+**Verified result: 55/55 passing tests across 6 test files.**
 
 ### Frontend — Quality Checks
 
@@ -331,6 +417,8 @@ npm run lint
 npm run typecheck
 npm run build
 ```
+
+The completed Phase 4 frontend passed lint, typecheck, and production build verification.
 
 ### End-to-End — Playwright
 
@@ -363,7 +451,11 @@ The Vite frontend uses the E2E API URL:
 
 Ports `5173` and `4001` must be available before starting the E2E suite.
 
-The E2E suite currently contains 27 Playwright tests.
+**Verified E2E results:**
+
+- Team and invitation workflows: 40/40 passing.
+- Customer management workflows: 11/11 passing.
+- Total: 51/51 passing Playwright tests.
 
 Test cleanup is scoped to the dedicated E2E test records and does not intentionally target development data.
 
@@ -376,7 +468,7 @@ The authoritative development roadmap is maintained in `docs/Phases.md`.
 | 1 | Project foundation and setup | Complete |
 | 2 | Design integration and frontend foundation | Complete |
 | 3 | Authentication and workspace foundation | Complete |
-| 4 | Team and customer management | Planned |
+| 4 | Team and customer management | Complete |
 | 5 | Ticket management | Planned |
 | 6 | Customer portal backend | Planned |
 | 7 | Notifications and real-time updates | Planned |
@@ -390,8 +482,7 @@ The authoritative development roadmap is maintained in `docs/Phases.md`.
 
 The following items are intentionally not represented as completed functionality:
 
-- Email delivery for password-reset links. The development flow returns a reset URL; actual email delivery is not implemented.
-- Route-level HTTP integration coverage for `requireRole`, pending real role-protected routes in Phase 4.
+- Email delivery for password-reset and team-invitation links. Development flows return reset/invitation URLs directly; actual email delivery is not implemented.
 - Automated expired-session cleanup.
 - Additional security hardening, including login timing equalization, reset race protection, and consistent malformed-JSON error mapping.
 
@@ -410,9 +501,13 @@ Implemented security foundations include:
 - Credentialed CORS restricted to the configured frontend origin.
 - Single-use password-reset tokens with expiration.
 - Session revocation following password reset.
+- SHA-256 hashed invitation tokens with single-use, expiring acceptance.
+- Owner-only authorization and workspace tenant isolation for team operations.
+- OWNER/AGENT authorization and workspace isolation for customer operations.
+- Audit logging for sensitive team and customer management events.
 - Automated test database isolation safeguards.
 
-**Security and production readiness:** ResolveX is an actively developed project and is not yet production-ready. Additional hardening, business workflows, QA, and deployment work remain planned.
+**Security and production readiness:** ResolveX is an actively developed project and is not yet production-ready. Additional security hardening, remaining business workflows, QA, and deployment work remain planned.
 
 ## Contributing
 

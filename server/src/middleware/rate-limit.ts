@@ -18,3 +18,9 @@ export const authLimiter = rateLimit({ ...base, limit: 10 });
 
 /** Tighter limiter for password reset requests: 5 / 15 min / IP. */
 export const resetLimiter = rateLimit({ ...base, limit: 5 });
+
+/** Limiter for invitation creation, resend, revocation, and acceptance: 10 / 15 min / IP. */
+export const invitationLimiter = rateLimit({ ...base, limit: 10 });
+
+/** Limiter for customer mutations (create, update, archive, restore): 60 / 15 min / IP. */
+export const customerLimiter = rateLimit({ ...base, limit: 60 });

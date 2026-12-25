@@ -6,6 +6,12 @@ import {
   forgotPasswordSchema,
   resetPasswordSchema,
 } from "../../src/modules/authentication/auth.schemas";
+import {
+  acceptInvitationSchema,
+  createInvitationSchema,
+  invitationParamsSchema,
+  membershipParamsSchema,
+} from "../../src/modules/team/team.schemas";
 
 const validRegister = {
   businessName: "Northstar Electronics",
@@ -35,5 +41,49 @@ describe("auth request schemas", () => {
     expect(parseBody(forgotPasswordSchema, { email: "a@b.co" }).email).toBe("a@b.co");
     expect(parseBody(resetPasswordSchema, { token: "t", password: "password123" }).token).toBe("t");
     expect(() => parseBody(resetPasswordSchema, { token: "t", password: "1234567" })).toThrow();
+  });
+});
+
+describe("team request schemas", () => {
+  it("validates invitation creation payloads", () => {
+    expect(parseBody(createInvitationSchema, { email: "agent@example.com" }).email).toBe("agent@example.com");
+    expect(() => parseBody(createInvitationSchema, { email: "not-an-email" })).toThrow();
+  });
+
+  it("validates existing and signup acceptance payloads", () => {
+    expect(
+      parseBody(acceptInvitationSchema, {
+        mode: "existing",
+        token: "token",
+        password: "password123",
+      }).mode
+    ).toBe("existing");
+
+    const signup = parseBody(acceptInvitationSchema, {
+      mode: "signup",
+      token: "token",
+      name: "New Agent",
+      password: "password123",
+    });
+    expect(signup.mode).toBe("signup");
+
+    expect(() =>
+      parseBody(acceptInvitationSchema, {
+        mode: "signup",
+        token: "token",
+        name: "New Agent",
+        password: "short",
+      })
+    ).toThrow();
+    expect(() =>
+      parseBody(acceptInvitationSchema, { mode: "unknown", token: "t" })
+    ).toThrow();
+  });
+
+  it("validates route params", () => {
+    expect(parseBody(invitationParamsSchema, { invitationId: "inv_1" }).invitationId).toBe("inv_1");
+    expect(parseBody(membershipParamsSchema, { membershipId: "mem_1" }).membershipId).toBe("mem_1");
+    expect(() => parseBody(invitationParamsSchema, { invitationId: "" })).toThrow();
+    expect(() => parseBody(membershipParamsSchema, { membershipId: "" })).toThrow();
   });
 });

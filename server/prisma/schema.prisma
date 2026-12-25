@@ -1,6 +1,7 @@
 // ResolveX — Prisma schema.
 // Phase 3: Authentication & Workspace Foundation models.
-// See docs/Business-Decisions.md (Phase 3 decisions) and docs/Architecture.md section 6.2.
+// Phase 4: Team Management and Customer Management models.
+// See docs/Business-Decisions.md and docs/Architecture.md section 6.2.
 
 generator client {
   provider = "prisma-client-js"
@@ -26,6 +27,31 @@ enum MembershipStatus {
   DEACTIVATED
 }
 
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  REVOKED
+  EXPIRED
+}
+
+enum AuditAction {
+  INVITATION_CREATED
+  INVITATION_RESENT
+  INVITATION_REVOKED
+  INVITATION_ACCEPTED
+  MEMBER_ACTIVATED
+  MEMBER_DEACTIVATED
+  CUSTOMER_CREATED
+  CUSTOMER_UPDATED
+  CUSTOMER_ARCHIVED
+  CUSTOMER_RESTORED
+}
+
+enum CustomerStatus {
+  ACTIVE
+  ARCHIVED
+}
+
 model Business {
   id           String       @id @default(cuid())
   name         String
@@ -33,6 +59,9 @@ model Business {
   supportEmail String?
   createdAt    DateTime     @default(now())
   memberships  Membership[]
+  invitations  Invitation[]
+  auditLogs    AuditLog[]
+  customers    Customer[]
 }
 
 model User {
@@ -45,6 +74,7 @@ model User {
   memberships  Membership[]
   sessions     Session[]
   resetTokens  PasswordResetToken[]
+  auditLogs    AuditLog[]
 }
 
 model Membership {
@@ -59,6 +89,58 @@ model Membership {
 
   @@unique([businessId, userId])
   @@index([userId])
+}
+
+model Invitation {
+  id         String           @id @default(cuid())
+  business   Business         @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  businessId String
+  email      String
+  role       MembershipRole
+  status     InvitationStatus @default(PENDING)
+  tokenHash  String           @unique
+  pendingKey String?          @unique
+  expiresAt  DateTime
+  acceptedAt DateTime?
+  createdAt  DateTime         @default(now())
+
+  @@index([businessId, email])
+  @@index([businessId, status, expiresAt])
+}
+
+model Customer {
+  id         String         @id @default(cuid())
+  business   Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  businessId String
+  name       String
+  email      String?
+  phone      String?
+  company    String?
+  notes      String?
+  status     CustomerStatus @default(ACTIVE)
+  archivedAt DateTime?
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+
+  @@unique([businessId, email])
+  @@index([businessId, status, name])
+  @@index([businessId, createdAt])
+}
+
+model AuditLog {
+  id          String      @id @default(cuid())
+  business    Business    @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  businessId  String
+  actor       User?       @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  actorUserId String?
+  action      AuditAction
+  targetType  String
+  targetId    String
+  metadata    Json?
+  createdAt   DateTime    @default(now())
+
+  @@index([businessId, createdAt])
+  @@index([targetType, targetId])
 }
 
 model Session {

@@ -4,6 +4,8 @@ import cookieParser from "cookie-parser";
 import { env } from "./config/env";
 import { healthRouter } from "./modules/health/health.routes";
 import { authRouter } from "./modules/authentication/auth.routes";
+import { teamRouter } from "./modules/team/team.routes";
+import { customersRouter } from "./modules/customers/customers.routes";
 import { originCheck } from "./middleware/origin-check";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler";
 
@@ -17,6 +19,8 @@ export function createApp() {
 
   app.use("/api/v1", healthRouter);
   app.use("/api/v1/auth", authRouter);
+  app.use("/api/v1/team", teamRouter);
+  app.use("/api/v1/customers", customersRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

@@ -13,7 +13,7 @@ const prismaMock = vi.hoisted(() => ({
 vi.mock("../../src/lib/prisma", () => ({ prisma: prismaMock }));
 
 import { requireAuth } from "../../src/middleware/authentication";
-import { requireRole } from "../../src/middleware/authorization";
+import { requireMembership, requireRole } from "../../src/middleware/authorization";
 import { originCheck } from "../../src/middleware/origin-check";
 import { errorHandler, notFoundHandler, AppError } from "../../src/middleware/error-handler";
 import { env } from "../../src/config/env";
@@ -181,6 +181,35 @@ describe("requireAuth", () => {
     expect(next).toHaveBeenCalledWith();
     expect(req.user?.id).toBe("user-1");
     expect(req.membership).toBeUndefined();
+  });
+});
+
+describe("requireMembership", () => {
+  it("rejects unauthenticated requests", () => {
+    const next = makeNext();
+    requireMembership(makeReq(), makeRes(), next);
+    expect(next).toHaveBeenCalledWith(
+      expect.objectContaining({ statusCode: 401, code: "UNAUTHENTICATED" })
+    );
+  });
+
+  it("rejects authenticated users without an active membership", () => {
+    const req = makeReq();
+    req.user = activeUser as Request["user"];
+    const next = makeNext();
+    requireMembership(req, makeRes(), next);
+    expect(next).toHaveBeenCalledWith(
+      expect.objectContaining({ statusCode: 403, code: "NO_MEMBERSHIP" })
+    );
+  });
+
+  it("allows authenticated users with an active membership", () => {
+    const req = makeReq();
+    req.user = activeUser as Request["user"];
+    req.membership = activeMembership as Request["membership"];
+    const next = makeNext();
+    requireMembership(req, makeRes(), next);
+    expect(next).toHaveBeenCalledWith();
   });
 });
 
