@@ -126,6 +126,28 @@ function uniqueTarget(err: unknown): string {
   return Array.isArray(target) ? target.join(",") : String(target ?? "");
 }
 
+export interface TeamAgentDto {
+  membershipId: string;
+  userId: string;
+  name: string;
+  email: string;
+}
+
+/** Active AGENT memberships of the given business, for assignee pickers. */
+export async function listAgents(businessId: string): Promise<TeamAgentDto[]> {
+  const memberships = await prisma.membership.findMany({
+    where: { businessId, role: "AGENT", status: "ACTIVE" },
+    include: memberInclude,
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+  return memberships.map((m) => ({
+    membershipId: m.id,
+    userId: m.userId,
+    name: m.user.name,
+    email: m.user.email,
+  }));
+}
+
 export async function getTeamOverview(businessId: string): Promise<TeamOverviewDto> {
   const now = new Date();
   const [memberships, invitations] = await Promise.all([

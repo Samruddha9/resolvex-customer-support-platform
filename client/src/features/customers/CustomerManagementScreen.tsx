@@ -2,15 +2,27 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Search } from "lucide-react";
 import { DashboardLayout } from "../../layouts/DashboardLayout";
 import { Link } from "../../app/navigation";
-import { Badge } from "../../components/ui/Badge";
+import { Badge, PriorityBadge, StatusPill } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { Modal } from "../../components/ui/Modal";
 import { Input, Textarea } from "../../components/ui/controls";
 import { EmptyState, ErrorState, LoadingState } from "../../components/ui/Feedback";
 import { useAuth } from "../../app/providers/AuthProvider";
 import { customersService } from "../../services/customers";
+import { ticketsService } from "../../services/tickets";
 import { ApiError } from "../../services/api";
-import type { CustomerDetail, CustomerListResponse, CustomerUpdateInput } from "../../types/customer";
+import type {
+  CustomerDetail,
+  CustomerListResponse,
+  CustomerTicketHistoryResponse,
+  CustomerUpdateInput,
+} from "../../types/customer";
+import { formatDateTime } from "../../utils/dates";
+import {
+  TICKET_CATEGORY_LABELS,
+  toUiPriority,
+  toUiTicketStatus,
+} from "../../utils/ticketDisplay";
 import {
   EMPTY_CUSTOMER_FORM,
   FIELD_LIMITS,
@@ -33,6 +45,13 @@ type DetailState =
   | { kind: "idle" }
   | { kind: "error"; error: unknown; key: string }
   | { kind: "ready"; customer: CustomerDetail; key: string };
+
+type HistoryState =
+  | { kind: "loading"; key: string }
+  | { kind: "error"; key: string; message: string }
+  | { kind: "ready"; key: string; data: CustomerTicketHistoryResponse };
+
+const HISTORY_PAGE_SIZE = 5;
 
 const initialsOf = (name: string) =>
   name
@@ -158,6 +177,17 @@ export default function CustomerManagementScreen() {
   const [detailState, setDetailState] = useState<DetailState>({ kind: "idle" });
   const [detailReloadKey, setDetailReloadKey] = useState(0);
 
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyReloadKey, setHistoryReloadKey] = useState(0);
+  const [historyState, setHistoryState] = useState<HistoryState>({ kind: "loading", key: "" });
+  const [prevSelectedId, setPrevSelectedId] = useState(selectedId);
+  // Reset history pagination when the selected customer changes —
+  // render-phase adjustment (same pattern as the inbox URL sync).
+  if (selectedId !== prevSelectedId) {
+    setPrevSelectedId(selectedId);
+    setHistoryPage(1);
+  }
+
   const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createForm, setCreateForm] = useState(EMPTY_CUSTOMER_FORM);
@@ -244,6 +274,41 @@ export default function CustomerManagementScreen() {
       cancelled = true;
     };
   }, [status, selectedId, detailKey]);
+
+  // Ticket history — fetched only once the selected customer's detail has
+  // loaded, keyed by customer/page/reload so stale responses never render.
+  const detailReady =
+    detailState.kind === "ready" && detailState.key === detailKey;
+  const historyKey =
+    selectedId === null
+      ? null
+      : `${selectedId}:${historyPage}:${historyReloadKey}:${detailReloadKey}`;
+
+  useEffect(() => {
+    if (status !== "authed" || !detailReady || selectedId === null || historyKey === null) {
+      return;
+    }
+    let cancelled = false;
+    ticketsService
+      .listCustomerTickets(selectedId, { page: historyPage, pageSize: HISTORY_PAGE_SIZE })
+      .then((data) => {
+        if (cancelled) return;
+        setHistoryState({ kind: "ready", key: historyKey, data });
+        const maxPage = Math.max(1, Math.ceil(data.total / data.pageSize));
+        if (historyPage > maxPage) setHistoryPage(maxPage);
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        const message =
+          error instanceof Error && error.message
+            ? error.message
+            : "We couldn't load ticket history. Please try again.";
+        setHistoryState({ kind: "error", key: historyKey, message });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [status, detailReady, selectedId, historyPage, historyKey]);
 
   const openCreate = () => {
     setCreateForm(EMPTY_CUSTOMER_FORM);
@@ -499,6 +564,17 @@ export default function CustomerManagementScreen() {
       ? detailState.error
       : null;
 
+  const historySettled =
+    historyKey !== null && historyState.key === historyKey ? historyState : null;
+  const historyBusy = detail !== null && historySettled === null;
+  const historyData = historySettled?.kind === "ready" ? historySettled.data : null;
+  const historyRows = historyData?.tickets ?? [];
+  const historyTotal = historyData?.total ?? 0;
+  const historyPageCount = Math.max(1, Math.ceil(historyTotal / HISTORY_PAGE_SIZE));
+  const historySafePage = Math.min(historyPage, historyPageCount);
+  const historyRangeStart = historyTotal === 0 ? 0 : (historySafePage - 1) * HISTORY_PAGE_SIZE + 1;
+  const historyRangeEnd = Math.min(historySafePage * HISTORY_PAGE_SIZE, historyTotal);
+
   const initials = user ? initialsOf(user.name) : "";
 
   return (
@@ -680,7 +756,7 @@ export default function CustomerManagementScreen() {
                         Restore
                       </Button>
                     )}
-                    <Link to="/tickets/new" className="rounded border border-border bg-card px-space-2 py-1 font-support text-support-sm text-on-card hover:bg-subtle">New ticket</Link>
+                    <Link to={`/tickets/new?customerId=${detail.customerId}`} className="rounded border border-border bg-card px-space-2 py-1 font-support text-support-sm text-on-card hover:bg-subtle">New ticket</Link>
                   </div>
                 </div>
 
@@ -703,22 +779,87 @@ export default function CustomerManagementScreen() {
                 <div className="grid grid-cols-3 gap-space-4">
                   <div className="rounded bg-subtle p-space-2 text-center">
                     <span className="font-support text-support-sm text-on-subtle">Total tickets</span>
-                    <p className="font-card text-card-heading text-on-subtle tabular-nums">—</p>
+                    <p className="font-card text-card-heading text-on-subtle tabular-nums">{detail.ticketStats.total}</p>
                   </div>
                   <div className="rounded bg-subtle p-space-2 text-center">
                     <span className="font-support text-support-sm text-on-subtle">Open</span>
-                    <p className="font-card text-card-heading text-primary tabular-nums">—</p>
+                    <p className="font-card text-card-heading text-primary tabular-nums">{detail.ticketStats.open}</p>
                   </div>
                   <div className="rounded bg-subtle p-space-2 text-center">
                     <span className="font-support text-support-sm text-on-subtle">Resolved</span>
-                    <p className="font-card text-card-heading text-status-resolved-text tabular-nums">—</p>
+                    <p className="font-card text-card-heading text-status-resolved-text tabular-nums">{detail.ticketStats.resolved}</p>
                   </div>
                 </div>
 
                 <div className="flex flex-col gap-space-2">
                   <h3 className="font-card text-card-heading text-on-card">Ticket history</h3>
                   <div className="rounded border border-border">
-                    <p className="p-space-4 font-body text-body-md text-secondary-text">Ticket history for this customer will appear here once ticket management is available.</p>
+                    {historyBusy && <LoadingState label="Loading ticket history…" />}
+                    {historySettled?.kind === "error" && (
+                      <ErrorState
+                        message={historySettled.message}
+                        onRetry={() => setHistoryReloadKey((k) => k + 1)}
+                      />
+                    )}
+                    {historySettled?.kind === "ready" && historyRows.length === 0 && (
+                      <p className="p-space-4 font-body text-body-md text-secondary-text">
+                        No tickets yet for this customer.
+                      </p>
+                    )}
+                    {historySettled?.kind === "ready" && historyRows.length > 0 && (
+                      <ul className="flex flex-col divide-y divide-border">
+                        {historyRows.map((t) => (
+                          <li key={t.ticketId} className="flex flex-col gap-space-1 p-space-3">
+                            <div className="flex items-center justify-between gap-space-2">
+                              <Link
+                                to={`/tickets/${t.ticketId}`}
+                                className="font-body text-body-medium text-primary tabular-nums hover:underline"
+                              >
+                                {t.reference}
+                              </Link>
+                              <span className="font-support text-support-sm text-secondary-text tabular-nums">
+                                {formatDateTime(t.updatedAt)}
+                              </span>
+                            </div>
+                            <p className="font-body text-body-md text-on-card">{t.subject}</p>
+                            <div className="flex items-center gap-space-2">
+                              <StatusPill status={toUiTicketStatus(t.status)} />
+                              <PriorityBadge priority={toUiPriority(t.priority)} />
+                              {t.category && (
+                                <span className="font-support text-support-sm text-secondary-text">
+                                  {TICKET_CATEGORY_LABELS[t.category]}
+                                </span>
+                              )}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {historySettled?.kind === "ready" && historyTotal > HISTORY_PAGE_SIZE && (
+                      <div className="flex items-center justify-between px-space-3 py-space-2 border-t border-border">
+                        <span className="font-support text-support-sm text-secondary-text tabular-nums">
+                          Showing {historyRangeStart}–{historyRangeEnd} of {historyTotal}
+                        </span>
+                        <div className="flex items-center gap-space-2">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={historySafePage <= 1}
+                            onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
+                          >
+                            Previous
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={historySafePage >= historyPageCount}
+                            onClick={() => setHistoryPage((p) => p + 1)}
+                          >
+                            Next
+                          </Button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               </>

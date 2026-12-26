@@ -1,94 +1,459 @@
-import { useMemo, useState } from "react";
-import { ArrowLeft, Lock, Paperclip, Send } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, Lock, Pencil, Send } from "lucide-react";
 import { DashboardLayout, agentUser } from "../../layouts/DashboardLayout";
 import { Link } from "../../app/navigation";
-import { PriorityBadge, Badge, ticketStatusMeta } from "../../components/ui/Badge";
-import type { TicketStatus, Priority } from "../../components/ui/Badge";
-import { Select, Textarea } from "../../components/ui/controls";
-import { sampleTickets } from "../../data/sample";
+import { Badge, PriorityBadge, StatusPill } from "../../components/ui/Badge";
+import { EmptyState, ErrorState, LoadingState } from "../../components/ui/Feedback";
+import { Input, Select, Textarea } from "../../components/ui/controls";
+import { ApiError } from "../../services/api";
+import { teamService } from "../../services/team";
+import { ticketsService } from "../../services/tickets";
+import type {
+  TicketCategory,
+  TicketDetail,
+  TicketInternalNote,
+  TicketPriority,
+  TicketStatus,
+} from "../../types/ticket";
+import type { TeamAgent } from "../../types/team";
 import type { ScreenProps } from "../../app/router";
+import { formatDate, formatDateTime } from "../../utils/dates";
+import {
+  TICKET_CATEGORY_LABELS,
+  TICKET_CATEGORY_OPTIONS,
+  TICKET_PRIORITY_OPTIONS,
+  TICKET_STATUS_OPTIONS,
+  toUiPriority,
+  toUiTicketStatus,
+} from "../../utils/ticketDisplay";
+import {
+  ticketEditFormDirty,
+  ticketEditFormToInput,
+  ticketToEditForm,
+  validateTicketEditForm,
+  type TicketEditFormValues,
+} from "./ticketEditForm";
 
-type ComposerMode = "public" | "internal";
+const NOTE_MAX_LENGTH = 5000;
 
-interface ThreadMessage {
-  id: string;
-  kind: "customer" | "agent" | "internal";
-  author: string;
-  role?: string;
-  time: string;
-  body: string;
-  attachment?: string | null;
+type PendingField = "status" | "priority" | "assignee" | "edit" | "note";
+
+type DetailState =
+  | { kind: "loading"; key: string }
+  | { kind: "error"; key: string; message: string; notFound: boolean }
+  | { kind: "ready"; key: string; ticketId: string; ticket: TicketDetail };
+
+type AgentsState =
+  | { kind: "loading" }
+  | { kind: "error" }
+  | { kind: "ready"; agents: TeamAgent[] };
+
+function detailError(err: unknown): { message: string; notFound: boolean } {
+  if (err instanceof ApiError) {
+    if (err.status === 404 || err.code === "TICKET_NOT_FOUND") {
+      return { message: "This ticket doesn't exist or you don't have access to it.", notFound: true };
+    }
+    return { message: err.message, notFound: false };
+  }
+  if (err instanceof Error && err.message) {
+    return { message: err.message, notFound: false };
+  }
+  return { message: "We couldn't load this ticket. Check your connection and try again.", notFound: false };
 }
 
-const statusOptions: { value: TicketStatus; label: string }[] = [
-  { value: "open", label: "Open" },
-  { value: "in-progress", label: "In Progress" },
-  { value: "waiting", label: "Waiting for Customer" },
-  { value: "resolved", label: "Resolved" },
-];
-const priorityOptions: { value: Priority; label: string }[] = [
-  { value: "urgent", label: "Urgent" },
-  { value: "high", label: "High" },
-  { value: "medium", label: "Medium" },
-  { value: "low", label: "Low" },
-];
-const assigneeOptions = ["Priya Sharma", "Jordan Lee", "Alex Morgan", "Unassigned"];
+function isConflict(err: unknown): boolean {
+  return err instanceof ApiError && err.code === "TICKET_STATE_CONFLICT";
+}
 
-const initialThread: ThreadMessage[] = [
-  {
-    id: "c1", kind: "customer", author: "Sarah Johnson", role: "Customer", time: "8:14 AM",
-    body: "Hi Northstar team, I placed an order (#NE-88491) for a wireless studio headset this morning. When I click the confirmation link in my email, it says the order reference cannot be found. Can you confirm if my order went through?",
-    attachment: "receipt_NE88491.pdf (214 KB)",
-  },
-  {
-    id: "n1", kind: "internal", author: "Alex Morgan", time: "8:22 AM",
-    body: "@Priya I checked Stripe and the payment settled at 8:09 AM. The fulfillment webhook delayed syncing #NE-88491 to the portal by 10 minutes—it's live now. Please confirm with Sarah.",
-  },
-  {
-    id: "a1", kind: "agent", author: "Priya Sharma", role: "Support Agent · Public reply", time: "8:28 AM",
-    body: "Hi Sarah, thanks for reaching out! Your order #NE-88491 is confirmed and paid. There was a brief sync delay with our tracking portal, which has now been resolved. Could you try refreshing your order link and let me know if it loads for you?",
-  },
-];
+/**
+ * Union of local and server note lists keyed by noteId, sorted
+ * chronologically. Local notes appended while a mutation was in flight
+ * survive whole-ticket reconciliation (Stage 5C-6).
+ */
+function mergeTicketNotes(
+  local: TicketInternalNote[],
+  remote: TicketInternalNote[]
+): TicketInternalNote[] {
+  const byId = new Map<string, TicketInternalNote>();
+  for (const note of remote) byId.set(note.noteId, note);
+  for (const note of local) {
+    if (!byId.has(note.noteId)) byId.set(note.noteId, note);
+  }
+  return [...byId.values()].sort(
+    (a, b) => a.createdAt.localeCompare(b.createdAt) || a.noteId.localeCompare(b.noteId)
+  );
+}
 
-const activity = [
-  { text: "Priya Sharma sent a public reply", time: "8:28 AM" },
-  { text: "Alex Morgan added an internal note", time: "8:22 AM" },
-  { text: "Priority set to Urgent · Assigned to Priya Sharma", time: "8:16 AM" },
-  { text: "Ticket RX-00248 created by Sarah Johnson", time: "8:14 AM" },
-];
+/** Copies only the keys present in `patch` from `source` (field-scoped rollback). */
+function snapshotFields(
+  source: TicketDetail,
+  patch: Partial<TicketDetail>
+): Partial<TicketDetail> {
+  const snapshot: Partial<TicketDetail> = {};
+  for (const key of Object.keys(patch) as Array<keyof TicketDetail>) {
+    (snapshot as Record<string, unknown>)[key] = source[key];
+  }
+  return snapshot;
+}
+
+function mutationErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) return err.message;
+  return fallback;
+}
 
 export default function TicketDetailsScreen({ params }: ScreenProps) {
-  const ticketId = params.ticketId ?? "RX-00248";
-  const base = useMemo(
-    () => sampleTickets.find((t) => t.reference === ticketId || t.id === ticketId) ?? sampleTickets[0],
-    [ticketId]
+  const ticketId = params.ticketId ?? "";
+  const [reloadKey, setReloadKey] = useState(0);
+  const requestKey = `${ticketId}:${reloadKey}`;
+
+  const [detailState, setDetailState] = useState<DetailState>({ kind: "loading", key: "" });
+  const [agentsState, setAgentsState] = useState<AgentsState>({ kind: "loading" });
+  const [agentsReloadKey, setAgentsReloadKey] = useState(0);
+
+  const [pendingFields, setPendingFields] = useState<ReadonlySet<PendingField>>(new Set());
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [editing, setEditing] = useState(false);
+  const [editForm, setEditForm] = useState<TicketEditFormValues | null>(null);
+  const [editAttempted, setEditAttempted] = useState(false);
+
+  const [noteDraft, setNoteDraft] = useState("");
+
+  // Refs read by queued mutation jobs: latest screen identity, latest
+  // confirmed ticket, mounted flag, synchronous pending guard, and the
+  // serialized mutation queue itself.
+  const screenRef = useRef({ ticketId, requestKey });
+  const ticketRef = useRef<TicketDetail | null>(null);
+  const mountedRef = useRef(true);
+  const pendingRef = useRef<Set<PendingField>>(new Set());
+  const pendingJobs = useRef<Array<() => Promise<void>>>([]);
+  const drainingRef = useRef(false);
+
+  useEffect(() => {
+    screenRef.current = { ticketId, requestKey };
+  });
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      pendingJobs.current = [];
+    };
+  }, []);
+
+  const setPending = (field: PendingField, on: boolean) => {
+    if (on) pendingRef.current.add(field);
+    else pendingRef.current.delete(field);
+    setPendingFields(new Set(pendingRef.current));
+  };
+
+  // Ticket fetch — keyed settled-state guards against stale responses.
+  useEffect(() => {
+    if (!ticketId) return;
+    let cancelled = false;
+    ticketsService
+      .getTicket(ticketId)
+      .then(({ ticket }) => {
+        if (!cancelled) {
+          ticketRef.current = ticket;
+          setDetailState({ kind: "ready", key: requestKey, ticketId, ticket });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          const { message, notFound } = detailError(error);
+          setDetailState({ kind: "error", key: requestKey, message, notFound });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ticketId, requestKey]);
+
+  // Active agents for the assignee control — non-blocking on failure.
+  useEffect(() => {
+    let cancelled = false;
+    teamService
+      .listAgents()
+      .then(({ agents }) => {
+        if (!cancelled) setAgentsState({ kind: "ready", agents });
+      })
+      .catch(() => {
+        if (!cancelled) setAgentsState({ kind: "error" });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agentsReloadKey]);
+
+  const visibleState = useMemo<DetailState>(
+    () => {
+      if (!ticketId) {
+        return { kind: "error", key: requestKey, message: "", notFound: true };
+      }
+      return detailState.key === requestKey
+        ? detailState
+        : { kind: "loading", key: requestKey };
+    },
+    [detailState, requestKey, ticketId]
   );
 
-  const [status, setStatus] = useState<TicketStatus>(base.status);
-  const [priority, setPriority] = useState<Priority>(base.priority);
-  const [assignee, setAssignee] = useState(base.assignee ?? "Unassigned");
-  const [thread, setThread] = useState<ThreadMessage[]>(initialThread);
-  const [mode, setMode] = useState<ComposerMode>("public");
-  const [draft, setDraft] = useState("");
+  const ticket = visibleState.kind === "ready" ? visibleState.ticket : null;
 
-  const pill = ticketStatusMeta[status];
-
-  const send = () => {
-    const body = draft.trim();
-    if (!body) return;
-    setThread((prev) => [
-      ...prev,
-      {
-        id: `m-${prev.length}`,
-        kind: mode === "public" ? "agent" : "internal",
-        author: agentUser.name,
-        role: mode === "public" ? "Support Agent · Public reply" : undefined,
-        time: "Just now",
-        body,
-      },
-    ]);
-    setDraft("");
+  const patchTicket = (patch: Partial<TicketDetail>) => {
+    setDetailState((prev) => {
+      if (prev.kind !== "ready" || prev.ticketId !== screenRef.current.ticketId) return prev;
+      const ticket = { ...prev.ticket, ...patch };
+      ticketRef.current = ticket;
+      return { ...prev, ticket };
+    });
   };
+
+  const replaceTicket = (updated: TicketDetail) => {
+    setDetailState((prev) => {
+      if (prev.kind !== "ready" || prev.ticketId !== screenRef.current.ticketId) return prev;
+      // Merge notes by ID so notes appended while the mutation was in
+      // flight are not lost; server data wins for shared fields.
+      const ticket = { ...updated, notes: mergeTicketNotes(prev.ticket.notes, updated.notes) };
+      ticketRef.current = ticket;
+      return { ...prev, ticket };
+    });
+  };
+
+  /**
+   * Serialized mutation queue (Stage 5C-6): ticket mutations run one at a
+   * time so whole-ticket optimistic snapshots and rollbacks can never
+   * overwrite a concurrent mutation's confirmed state. Each job captures
+   * the ticketId it was enqueued for and bails out if the screen moved to
+   * a different ticket or unmounted; the ticketId guard on state writes
+   * provides a second layer of stale-write protection.
+   */
+  const drainMutationQueue = async () => {
+    drainingRef.current = true;
+    try {
+      while (pendingJobs.current.length > 0) {
+        const job = pendingJobs.current.shift();
+        if (job) await job();
+      }
+    } finally {
+      drainingRef.current = false;
+    }
+  };
+
+  const enqueueTicketMutation = (field: PendingField, job: () => Promise<void>) => {
+    setPending(field, true);
+    setActionError(null);
+    pendingJobs.current.push(async () => {
+      try {
+        await job();
+      } catch {
+        // Jobs handle their own errors; the queue must never reject.
+      } finally {
+        setPending(field, false);
+      }
+    });
+    // drainMutationQueue invokes the first job synchronously (its
+    // pre-await prefix runs inside the caller's act/event), while later
+    // jobs wait for the in-flight mutation to settle.
+    if (!drainingRef.current) void drainMutationQueue();
+  };
+
+  /**
+   * Shared immediate-mutation flow (D2): optimistic field patch → API call
+   * → reconcile with the confirmed TicketDetail → field-scoped rollback +
+   * error on failure. TICKET_STATE_CONFLICT refetches instead of
+   * overwriting server state.
+   */
+  const runTicketMutation = (
+    field: "status" | "priority",
+    optimistic: (prev: TicketDetail) => Partial<TicketDetail>,
+    call: () => Promise<{ ticket: TicketDetail }>,
+    fallbackError: string
+  ) => {
+    if (!ticketRef.current || pendingRef.current.has(field)) return;
+    const jobTicketId = ticketId;
+    enqueueTicketMutation(field, async () => {
+      if (!mountedRef.current || screenRef.current.ticketId !== jobTicketId) return;
+      const previous = ticketRef.current;
+      if (!previous) return;
+      const patch = optimistic(previous);
+      const rollback = snapshotFields(previous, patch);
+      patchTicket(patch);
+      try {
+        const { ticket: updated } = await call();
+        if (!mountedRef.current || screenRef.current.ticketId !== jobTicketId) return;
+        replaceTicket(updated);
+      } catch (err) {
+        if (!mountedRef.current || screenRef.current.ticketId !== jobTicketId) return;
+        patchTicket(rollback);
+        if (isConflict(err)) {
+          setNotice("This ticket was updated elsewhere. The latest version has been loaded.");
+          setReloadKey((k) => k + 1);
+        } else {
+          setActionError(mutationErrorMessage(err, fallbackError));
+        }
+      }
+    });
+  };
+
+  const handleStatusChange = (next: TicketStatus) => {
+    if (!ticket || next === ticket.status) return;
+    void runTicketMutation(
+      "status",
+      () => ({ status: next }),
+      () => ticketsService.updateTicketStatus(ticketId, { status: next }),
+      "Couldn't update the ticket status. Please try again."
+    );
+  };
+
+  const handlePriorityChange = (next: TicketPriority) => {
+    if (!ticket || next === ticket.priority) return;
+    void runTicketMutation(
+      "priority",
+      () => ({ priority: next }),
+      () => ticketsService.updateTicketPriority(ticketId, { priority: next }),
+      "Couldn't update the ticket priority. Please try again."
+    );
+  };
+
+  // Dedicated assignee handler so ASSIGNEE_NOT_FOUND can refresh the agent list.
+  const submitAssignee = (nextId: string | null) => {
+    if (!ticketRef.current || pendingRef.current.has("assignee")) return;
+    const jobTicketId = ticketId;
+    enqueueTicketMutation("assignee", async () => {
+      if (!mountedRef.current || screenRef.current.ticketId !== jobTicketId) return;
+      const previous = ticketRef.current;
+      if (!previous) return;
+      const agent =
+        agentsState.kind === "ready"
+          ? agentsState.agents.find((a) => a.membershipId === nextId)
+          : undefined;
+      const patch: Partial<TicketDetail> = {
+        assignee: nextId
+          ? {
+              membershipId: nextId,
+              userId:
+                agent?.userId ??
+                (previous.assignee?.membershipId === nextId
+                  ? previous.assignee.userId
+                  : ""),
+              name: agent?.name ?? previous.assignee?.name ?? "",
+            }
+          : null,
+      };
+      const rollback = snapshotFields(previous, patch);
+      patchTicket(patch);
+      try {
+        const { ticket: updated } = await ticketsService.assignTicket(jobTicketId, {
+          assigneeId: nextId,
+        });
+        if (!mountedRef.current || screenRef.current.ticketId !== jobTicketId) return;
+        replaceTicket(updated);
+      } catch (err) {
+        if (!mountedRef.current || screenRef.current.ticketId !== jobTicketId) return;
+        patchTicket(rollback);
+        if (isConflict(err)) {
+          setNotice("This ticket was updated elsewhere. The latest version has been loaded.");
+          setReloadKey((k) => k + 1);
+        } else if (err instanceof ApiError && err.code === "ASSIGNEE_NOT_FOUND") {
+          setActionError("That agent is no longer available. The agent list has been refreshed.");
+          setAgentsReloadKey((k) => k + 1);
+        } else {
+          setActionError(mutationErrorMessage(err, "Couldn't update the assignee. Please try again."));
+        }
+      }
+    });
+  };
+
+  const handleAssigneeSelect = (value: string) => {
+    if (!ticket) return;
+    const nextId = value === "" ? null : value;
+    if (nextId === (ticket.assignee?.membershipId ?? null)) return;
+    submitAssignee(nextId);
+  };
+
+  // ---- Edit form ----
+
+  const startEditing = () => {
+    if (!ticket) return;
+    setEditForm(ticketToEditForm(ticket));
+    setEditAttempted(false);
+    setEditing(true);
+    setActionError(null);
+  };
+
+  const cancelEditing = () => {
+    setEditing(false);
+    setEditForm(null);
+    setEditAttempted(false);
+  };
+
+  const editErrors = editForm ? validateTicketEditForm(editForm) : {};
+  const editDirty = ticket && editForm ? ticketEditFormDirty(editForm, ticket) : false;
+
+  const saveEdit = () => {
+    if (!ticket || !editForm || pendingRef.current.has("edit")) return;
+    setEditAttempted(true);
+    const errors = validateTicketEditForm(editForm);
+    if (Object.keys(errors).length > 0) return;
+    const payload = ticketEditFormToInput(editForm, ticket);
+    if (Object.keys(payload).length === 0) {
+      cancelEditing();
+      return;
+    }
+    const jobTicketId = ticketId;
+    enqueueTicketMutation("edit", async () => {
+      try {
+        const { ticket: updated } = await ticketsService.updateTicket(jobTicketId, payload);
+        if (!mountedRef.current || screenRef.current.ticketId !== jobTicketId) return;
+        replaceTicket(updated);
+        cancelEditing();
+      } catch (err) {
+        if (!mountedRef.current || screenRef.current.ticketId !== jobTicketId) return;
+        if (isConflict(err)) {
+          setNotice("This ticket was updated elsewhere. The latest version has been loaded.");
+          setReloadKey((k) => k + 1);
+          cancelEditing();
+        } else {
+          // Draft is preserved — the form stays open with the user's input.
+          setActionError(mutationErrorMessage(err, "Couldn't save changes. Please try again."));
+        }
+      }
+    });
+  };
+
+  // ---- Internal notes ----
+
+  const trimmedNote = noteDraft.trim();
+  const canSubmitNote = trimmedNote.length > 0 && trimmedNote.length <= NOTE_MAX_LENGTH;
+
+  const submitNote = async () => {
+    if (!ticket || !canSubmitNote || pendingFields.has("note")) return;
+    setPending("note", true);
+    setActionError(null);
+    try {
+      const { note } = await ticketsService.addTicketNote(ticketId, { body: trimmedNote });
+      // Confirmed server note — merge keeps chronological order and any
+      // notes appended by an in-flight mutation response.
+      setDetailState((prev) => {
+        if (prev.kind !== "ready" || prev.ticketId !== screenRef.current.ticketId) return prev;
+        const ticket = {
+          ...prev.ticket,
+          notes: mergeTicketNotes([...prev.ticket.notes, note], prev.ticket.notes),
+        };
+        ticketRef.current = ticket;
+        return { ...prev, ticket };
+      });
+      setNoteDraft("");
+    } catch (err) {
+      setActionError(mutationErrorMessage(err, "Couldn't add the note. Please try again."));
+    } finally {
+      setPending("note", false);
+    }
+  };
+
+  // ---- Render ----
 
   const header = (
     <header className="h-16 bg-card border-b border-border px-space-4 lg:px-space-8 flex items-center justify-between gap-space-4 sticky top-0 z-20">
@@ -98,231 +463,333 @@ export default function TicketDetailsScreen({ params }: ScreenProps) {
           <span>Inbox</span>
         </Link>
         <div className="flex items-center gap-space-2 min-w-0">
-          <span className="font-body text-body-medium text-primary tabular-nums shrink-0">{base.reference}</span>
-          <span className="font-card text-card-heading text-on-card truncate">{base.subject}</span>
+          {ticket && (
+            <>
+              <span className="font-body text-body-medium text-primary tabular-nums shrink-0">{ticket.reference}</span>
+              <span className="font-card text-card-heading text-on-card truncate">{ticket.subject}</span>
+            </>
+          )}
         </div>
       </div>
       <div className="flex items-center gap-space-2 shrink-0">
-        <span className={`inline-flex items-center gap-1 rounded-full px-space-2 py-space-1 font-support text-support-sm ${pill.classes}`}>
-          <span className={`w-1.5 h-1.5 rounded-full ${pill.dot}`} />{pill.label}
-        </span>
-        {status !== "resolved" && (
+        {ticket && <StatusPill status={toUiTicketStatus(ticket.status)} />}
+        {ticket && ticket.status !== "RESOLVED" && (
           <button
             type="button"
-            onClick={() => setStatus("resolved")}
-            className="rounded bg-status-resolved-bg border border-status-resolved text-status-resolved-text px-space-4 py-space-2 font-label text-label-lg hover:opacity-90"
+            onClick={() => handleStatusChange("RESOLVED")}
+            disabled={pendingFields.has("status")}
+            className="rounded bg-status-resolved-bg border border-status-resolved text-status-resolved-text px-space-4 py-space-2 font-label text-label-lg hover:opacity-90 disabled:opacity-60"
           >
-            Mark resolved
+            {pendingFields.has("status") ? "Updating…" : "Mark resolved"}
           </button>
         )}
       </div>
     </header>
   );
 
+  const notFound =
+    visibleState.kind === "error" && visibleState.notFound ? visibleState : null;
+
   return (
     <DashboardLayout user={{ ...agentUser, badgeLabel: "Owner" }} headerContent={header}>
-      <div className="max-w-[1440px] w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-space-6 items-start">
-        <section className="lg:col-span-8 flex flex-col gap-space-6">
-          <div className="rounded-md bg-card border border-border p-space-6 flex flex-col gap-space-2">
-            <div className="flex flex-wrap items-center justify-between gap-space-2">
-              <div className="flex items-center gap-space-2">
-                <span className="font-support text-support-sm text-secondary-text tabular-nums">{base.reference}</span>
-                <PriorityBadge priority={priority} />
-                <Badge tone="neutral">{base.category}</Badge>
-              </div>
-              <span className="font-support text-support-sm text-secondary-text tabular-nums">Created {base.createdAt}, 2026 at 8:14 AM</span>
-            </div>
-            <h1 className="font-section text-section-heading text-on-card">{base.subject}</h1>
-            <p className="font-body text-body-md text-secondary-text">Reported by <span className="text-on-card font-medium">{base.customer}</span> ({base.email})</p>
-          </div>
+      <div className="max-w-[1440px] w-full mx-auto flex flex-col gap-space-4">
+        {actionError && (
+          <p className="rounded border border-status-urgent text-status-urgent-text bg-status-urgent-bg px-space-4 py-space-2 font-body text-body-md" role="alert">
+            {actionError}
+          </p>
+        )}
+        {notice && (
+          <p className="rounded border border-border bg-subtle px-space-4 py-space-2 font-body text-body-md text-on-card" role="status">
+            {notice}
+          </p>
+        )}
+        {agentsState.kind === "error" && ticket && (
+          <p className="font-support text-support-sm text-secondary-text" role="status">
+            Couldn't load the agent list — assignment options may be incomplete.
+          </p>
+        )}
 
-          <div className="flex flex-col gap-space-4">
-            {thread.map((m) => {
-              if (m.kind === "internal") {
-                return (
-                  <article key={m.id} className="rounded-md bg-note-bg border border-note-border p-space-6 flex flex-col gap-space-2">
+        {visibleState.kind === "loading" && <LoadingState label="Loading ticket…" />}
+
+        {visibleState.kind === "error" && !visibleState.notFound && (
+          <ErrorState message={visibleState.message} onRetry={() => setReloadKey((k) => k + 1)} />
+        )}
+
+        {notFound && (
+          <EmptyState
+            title="Ticket not found"
+            message={notFound.message || "This ticket doesn't exist."}
+            action={
+              <Link to="/tickets" className="inline-flex items-center gap-space-2 rounded bg-primary text-on-primary px-space-4 py-space-2 font-label text-label-lg hover:bg-primary-hover">
+                Back to inbox
+              </Link>
+            }
+          />
+        )}
+
+        {ticket && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-space-6 items-start">
+            <section className="lg:col-span-8 flex flex-col gap-space-6">
+              {editing && editForm ? (
+                <div className="rounded-md bg-card border border-border p-space-6 flex flex-col gap-space-4">
+                  <h2 className="font-card text-card-heading text-on-card">Edit ticket</h2>
+                  <label className="flex flex-col gap-space-1">
+                    <span className="font-support text-support-sm text-secondary-text">Subject</span>
+                    <Input
+                      value={editForm.subject}
+                      onChange={(e) => setEditForm({ ...editForm, subject: e.target.value })}
+                      maxLength={200}
+                      aria-label="Subject"
+                      aria-describedby={editAttempted && editErrors.subject ? "edit-subject-error" : undefined}
+                    />
+                    {editAttempted && editErrors.subject && (
+                      <span id="edit-subject-error" className="font-support text-support-sm text-status-urgent-text" role="alert">{editErrors.subject}</span>
+                    )}
+                  </label>
+                  <label className="flex flex-col gap-space-1">
+                    <span className="font-support text-support-sm text-secondary-text">Description</span>
+                    <Textarea
+                      rows={6}
+                      value={editForm.description}
+                      onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
+                      maxLength={10000}
+                      aria-label="Description"
+                      aria-describedby={editAttempted && editErrors.description ? "edit-description-error" : undefined}
+                    />
+                    {editAttempted && editErrors.description && (
+                      <span id="edit-description-error" className="font-support text-support-sm text-status-urgent-text" role="alert">{editErrors.description}</span>
+                    )}
+                  </label>
+                  <label className="flex flex-col gap-space-1">
+                    <span className="font-support text-support-sm text-secondary-text">Category</span>
+                    <Select
+                      value={editForm.category}
+                      onChange={(e) => setEditForm({ ...editForm, category: e.target.value as TicketCategory | "" })}
+                      aria-label="Category"
+                    >
+                      <option value="">None</option>
+                      {TICKET_CATEGORY_OPTIONS.map((o) => (
+                        <option key={o.value} value={o.value}>{o.label}</option>
+                      ))}
+                    </Select>
+                  </label>
+                  <div className="flex items-center justify-end gap-space-2 pt-space-2 border-t border-border">
+                    <button
+                      type="button"
+                      onClick={cancelEditing}
+                      className="rounded border border-border bg-card px-space-4 py-space-2 font-label text-label-lg text-on-card hover:bg-subtle"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void saveEdit()}
+                      disabled={!editDirty || pendingFields.has("edit")}
+                      className="rounded bg-primary text-on-primary px-space-4 py-space-2 font-label text-label-lg hover:bg-primary-hover disabled:opacity-60"
+                    >
+                      {pendingFields.has("edit") ? "Saving…" : "Save changes"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-md bg-card border border-border p-space-6 flex flex-col gap-space-2">
+                  <div className="flex flex-wrap items-center justify-between gap-space-2">
+                    <div className="flex items-center gap-space-2">
+                      <span className="font-support text-support-sm text-secondary-text tabular-nums">{ticket.reference}</span>
+                      <PriorityBadge priority={toUiPriority(ticket.priority)} />
+                      <Badge tone="neutral">
+                        {ticket.category ? TICKET_CATEGORY_LABELS[ticket.category] : "—"}
+                      </Badge>
+                    </div>
+                    <div className="flex items-center gap-space-3">
+                      <span className="font-support text-support-sm text-secondary-text tabular-nums">
+                        Created {formatDateTime(ticket.createdAt)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={startEditing}
+                        className="inline-flex items-center gap-space-1 rounded border border-border px-space-2 py-1 font-body text-body-medium text-on-card hover:bg-subtle"
+                      >
+                        <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Edit</span>
+                      </button>
+                    </div>
+                  </div>
+                  <h1 className="font-section text-section-heading text-on-card">{ticket.subject}</h1>
+                  <p className="font-body text-body-md text-secondary-text">
+                    Reported by <span className="text-on-card font-medium">{ticket.customer.name}</span>
+                    {ticket.customer.email ? ` (${ticket.customer.email})` : ""}
+                  </p>
+                </div>
+              )}
+
+              <div className="flex flex-col gap-space-4">
+                <article className="rounded-md bg-card border border-border p-space-6 flex flex-col gap-space-2">
+                  <header className="flex items-center justify-between gap-space-2">
+                    <span className="font-body text-body-medium text-on-card">Ticket description</span>
+                    <span className="font-support text-support-sm text-secondary-text tabular-nums">
+                      {formatDateTime(ticket.createdAt)}
+                    </span>
+                  </header>
+                  <p className="font-body text-body-md text-on-card max-w-prose whitespace-pre-wrap">{ticket.description}</p>
+                </article>
+
+                {ticket.notes.map((note) => (
+                  <article key={note.noteId} className="rounded-md bg-note-bg border border-note-border p-space-6 flex flex-col gap-space-2">
                     <header className="flex items-center justify-between gap-space-2">
                       <div className="flex items-center gap-space-2">
                         <span className="inline-flex items-center gap-space-1 rounded-full bg-card border border-note-border px-space-2 py-0.5 font-support text-support-sm text-note-text">
                           <Lock className="w-3 h-3" aria-hidden="true" />
                           <span>Internal note · Private to team</span>
                         </span>
-                        <span className="font-body text-body-medium text-note-text">{m.author}</span>
+                        <span className="font-body text-body-medium text-note-text">
+                          {note.author?.name ?? "Unknown author"}
+                        </span>
                       </div>
-                      <span className="font-support text-support-sm text-note-text tabular-nums">{m.time}</span>
-                    </header>
-                    <p className="font-body text-body-md text-note-text max-w-prose">{m.body}</p>
-                  </article>
-                );
-              }
-              const isCustomer = m.kind === "customer";
-              return (
-                <article key={m.id} className={`rounded-md p-space-6 flex flex-col gap-space-4 ${isCustomer ? "bg-card border border-border" : "bg-pale-blue/35 border border-pale-blue"}`}>
-                  <header className="flex items-center justify-between gap-space-2">
-                    <div className="flex items-center gap-space-2">
-                      <div className={`w-8 h-8 rounded-full flex items-center justify-center font-support text-support-sm ${isCustomer ? "bg-pale-blue text-on-pale-blue" : "bg-primary text-on-primary"}`}>
-                        {m.author.split(" ").map((w) => w[0]).join("").slice(0, 2)}
-                      </div>
-                      <div>
-                        <p className="font-body text-body-medium text-on-card">
-                          {m.author} <span className={`font-support text-support-sm ml-space-1 ${isCustomer ? "text-secondary-text" : "text-primary"}`}>{m.role}</span>
-                        </p>
-                      </div>
-                    </div>
-                    <span className={`font-support text-support-sm tabular-nums ${isCustomer ? "text-secondary-text" : "text-on-pale-blue"}`}>{m.time}</span>
-                  </header>
-                  <p className="font-body text-body-md text-on-card max-w-prose text-pretty">{m.body}</p>
-                  {m.attachment && (
-                    <div className="flex items-center gap-space-2 pt-space-2 border-t border-border">
-                      <span className="inline-flex items-center gap-space-2 rounded border border-border bg-surface px-space-2 py-1 font-support text-support-sm text-on-surface">
-                        <Paperclip className="w-3.5 h-3.5 text-secondary-text" aria-hidden="true" />
-                        <span>{m.attachment}</span>
+                      <span className="font-support text-support-sm text-note-text tabular-nums">
+                        {formatDateTime(note.createdAt)}
                       </span>
-                    </div>
-                  )}
-                </article>
-              );
-            })}
-          </div>
+                    </header>
+                    <p className="font-body text-body-md text-note-text max-w-prose whitespace-pre-wrap">{note.body}</p>
+                  </article>
+                ))}
+              </div>
 
-          <div className="rounded-md bg-card border border-border overflow-hidden">
-            <div className="px-space-4 py-space-2 bg-subtle border-b border-border flex items-center justify-between">
-              <div className="flex items-center gap-space-2" role="tablist" aria-label="Composer type">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === "public"}
-                  onClick={() => setMode("public")}
-                  className={`rounded px-space-4 py-1.5 font-label text-label-lg ${mode === "public" ? "bg-card border border-border text-primary" : "text-on-subtle hover:bg-card"}`}
-                >
-                  Public reply
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === "internal"}
-                  onClick={() => setMode("internal")}
-                  className={`inline-flex items-center gap-space-1 rounded px-space-4 py-1.5 font-body text-body-medium ${mode === "internal" ? "bg-card border border-border text-primary" : "text-on-subtle hover:bg-card"}`}
-                >
-                  <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Internal note</span>
-                </button>
+              <div className="rounded-md bg-card border border-border overflow-hidden">
+                <div className="px-space-4 py-space-2 bg-subtle border-b border-border flex items-center gap-space-2">
+                  <Lock className="w-3.5 h-3.5 text-secondary-text" aria-hidden="true" />
+                  <span className="font-body text-body-medium text-on-card">Internal note · Private to team</span>
+                </div>
+                <div className="p-space-4 flex flex-col gap-space-4">
+                  <Textarea
+                    rows={4}
+                    value={noteDraft}
+                    onChange={(e) => setNoteDraft(e.target.value)}
+                    maxLength={NOTE_MAX_LENGTH}
+                    placeholder="Write an internal note for your team..."
+                    aria-label="Internal note"
+                  />
+                  <div className="flex items-center justify-between">
+                    <span className="font-support text-support-sm text-secondary-text tabular-nums">
+                      {noteDraft.length}/{NOTE_MAX_LENGTH}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void submitNote()}
+                      disabled={!canSubmitNote || pendingFields.has("note")}
+                      className="inline-flex items-center gap-space-2 rounded bg-primary text-on-primary px-space-4 py-space-2 font-label text-label-lg hover:bg-primary-hover disabled:opacity-60"
+                    >
+                      <Send className="w-4 h-4" aria-hidden="true" />
+                      <span>{pendingFields.has("note") ? "Adding…" : "Add note"}</span>
+                    </button>
+                  </div>
+                </div>
               </div>
-              <Link to="/settings/canned-responses" className="font-support text-support-sm text-primary hover:underline">Insert canned response</Link>
-            </div>
-            <div className="p-space-4 flex flex-col gap-space-4">
-              <Textarea
-                rows={4}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                placeholder={mode === "public" ? `Write a public reply to ${base.customer}...` : "Write an internal note for your team..."}
-                aria-label={mode === "public" ? "Public reply" : "Internal note"}
-              />
-              <div className="flex items-center justify-between">
-                <button
-                  type="button"
-                  disabled
-                  title="File attachments are coming soon"
-                  className="inline-flex items-center gap-space-2 rounded border border-border bg-card px-space-4 py-space-2 font-body text-body-medium text-secondary-text cursor-not-allowed opacity-60"
-                >
-                  <Paperclip className="w-4 h-4" aria-hidden="true" />
-                  <span>Attach file</span>
-                  <span className="font-support text-support-sm">(soon)</span>
-                </button>
-                <button type="button" onClick={send} className="inline-flex items-center gap-space-2 rounded bg-primary text-on-primary px-space-4 py-space-2 font-label text-label-lg hover:bg-primary-hover">
-                  <Send className="w-4 h-4" aria-hidden="true" />
-                  <span>{mode === "public" ? "Send reply" : "Add note"}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </section>
+            </section>
 
-        <aside className="lg:col-span-4 flex flex-col gap-space-6">
-          <div className="rounded-md bg-card border border-border p-space-6 flex flex-col gap-space-4">
-            <h2 className="font-card text-card-heading text-on-card">Ticket details</h2>
-            <div className="flex flex-col gap-space-4">
-              <label className="flex flex-col gap-space-1">
-                <span className="font-support text-support-sm text-secondary-text">Status</span>
-                <Select value={status} onChange={(e) => setStatus(e.target.value as TicketStatus)}>
-                  {statusOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                </Select>
-              </label>
-              <label className="flex flex-col gap-space-1">
-                <span className="font-support text-support-sm text-secondary-text">Priority</span>
-                <Select value={priority} onChange={(e) => setPriority(e.target.value as Priority)}>
-                  {priorityOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                </Select>
-              </label>
-              <label className="flex flex-col gap-space-1">
-                <span className="font-support text-support-sm text-secondary-text">Assignee</span>
-                <Select value={assignee} onChange={(e) => setAssignee(e.target.value)}>
-                  {assigneeOptions.map((o) => <option key={o} value={o}>{o}</option>)}
-                </Select>
-              </label>
-              <div className="flex items-center justify-between pt-space-2 border-t border-border">
-                <span className="font-support text-support-sm text-secondary-text">Category</span>
-                <span className="font-body text-body-medium text-on-card">{base.category}</span>
+            <aside className="lg:col-span-4 flex flex-col gap-space-6">
+              <div className="rounded-md bg-card border border-border p-space-6 flex flex-col gap-space-4">
+                <h2 className="font-card text-card-heading text-on-card">Ticket details</h2>
+                <div className="flex flex-col gap-space-4">
+                  <label className="flex flex-col gap-space-1">
+                    <span className="font-support text-support-sm text-secondary-text">Status</span>
+                    <Select
+                      value={ticket.status}
+                      onChange={(e) => handleStatusChange(e.target.value as TicketStatus)}
+                      disabled={pendingFields.has("status")}
+                      aria-label="Status"
+                    >
+                      {TICKET_STATUS_OPTIONS.map((o) => (
+                        <option key={o.value} value={o.value}>{o.label}</option>
+                      ))}
+                    </Select>
+                  </label>
+                  <label className="flex flex-col gap-space-1">
+                    <span className="font-support text-support-sm text-secondary-text">Priority</span>
+                    <Select
+                      value={ticket.priority}
+                      onChange={(e) => handlePriorityChange(e.target.value as TicketPriority)}
+                      disabled={pendingFields.has("priority")}
+                      aria-label="Priority"
+                    >
+                      {TICKET_PRIORITY_OPTIONS.map((o) => (
+                        <option key={o.value} value={o.value}>{o.label}</option>
+                      ))}
+                    </Select>
+                  </label>
+                  <label className="flex flex-col gap-space-1">
+                    <span className="font-support text-support-sm text-secondary-text">Assignee</span>
+                    <Select
+                      value={ticket.assignee?.membershipId ?? ""}
+                      onChange={(e) => handleAssigneeSelect(e.target.value)}
+                      disabled={pendingFields.has("assignee") || agentsState.kind === "loading"}
+                      aria-label="Assignee"
+                    >
+                      <option value="">Unassigned</option>
+                      {agentsState.kind === "ready" &&
+                        agentsState.agents.map((agent) => (
+                          <option key={agent.membershipId} value={agent.membershipId}>
+                            {agent.name}
+                          </option>
+                        ))}
+                      {ticket.assignee &&
+                        !(agentsState.kind === "ready" &&
+                          agentsState.agents.some((a) => a.membershipId === ticket.assignee?.membershipId)) && (
+                          <option value={ticket.assignee.membershipId}>
+                            {ticket.assignee.name}
+                          </option>
+                        )}
+                    </Select>
+                  </label>
+                  <div className="flex items-center justify-between pt-space-2 border-t border-border">
+                    <span className="font-support text-support-sm text-secondary-text">Category</span>
+                    <span className="font-body text-body-medium text-on-card">
+                      {ticket.category ? TICKET_CATEGORY_LABELS[ticket.category] : "—"}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-support text-support-sm text-secondary-text">Created date</span>
+                    <span className="font-body text-body-md text-on-card tabular-nums">{formatDate(ticket.createdAt)}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-support text-support-sm text-secondary-text">Last updated</span>
+                    <span className="font-body text-body-md text-on-card tabular-nums">{formatDateTime(ticket.updatedAt)}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-support text-support-sm text-secondary-text">Created by</span>
+                    <span className="font-body text-body-md text-on-card">{ticket.creator?.name ?? "—"}</span>
+                  </div>
+                </div>
               </div>
-              <div className="flex items-center justify-between">
-                <span className="font-support text-support-sm text-secondary-text">Created date</span>
-                <span className="font-body text-body-md text-on-card tabular-nums">{base.createdAt}, 2026</span>
-              </div>
-            </div>
-          </div>
 
-          <div className="rounded-md bg-card border border-border p-space-6 flex flex-col gap-space-4">
-            <h2 className="font-card text-card-heading text-on-card">SLA status</h2>
-            <div className="flex flex-col gap-space-2">
-              <div className="flex items-center justify-between rounded bg-status-resolved-bg px-space-4 py-space-2">
-                <span className="font-support text-support-sm text-status-resolved-text">First response</span>
-                <span className="font-support text-support-sm text-status-resolved-text tabular-nums">Met (14m)</span>
+              <div className="rounded-md bg-card border border-border p-space-6 flex flex-col gap-space-4">
+                <h2 className="font-card text-card-heading text-on-card">Customer</h2>
+                <div className="flex items-center gap-space-4">
+                  <div className="w-10 h-10 rounded-full bg-pale-blue text-on-pale-blue flex items-center justify-center font-body text-body-medium">
+                    {ticket.customer.name
+                      .split(/\s+/)
+                      .filter(Boolean)
+                      .map((w) => w[0])
+                      .join("")
+                      .slice(0, 2)
+                      .toUpperCase()}
+                  </div>
+                  <div>
+                    <p className="font-body text-body-medium text-on-card">{ticket.customer.name}</p>
+                    {ticket.customer.email && (
+                      <p className="font-support text-support-md text-secondary-text">{ticket.customer.email}</p>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <Link to="/customers" className="font-support text-support-sm text-primary hover:underline">
+                    View profile
+                  </Link>
+                </div>
               </div>
-              <div className={`flex items-center justify-between rounded px-space-4 py-space-2 ${status === "resolved" ? "bg-status-resolved-bg" : "bg-status-waiting-bg"}`}>
-                <span className={`font-support text-support-sm ${status === "resolved" ? "text-status-resolved-text" : "text-status-waiting-text"}`}>Resolution target</span>
-                <span className={`font-support text-support-sm tabular-nums ${status === "resolved" ? "text-status-resolved-text" : "text-status-waiting-text"}`}>{status === "resolved" ? "Met" : "Due in 2h 15m"}</span>
-              </div>
-            </div>
+            </aside>
           </div>
-
-          <div className="rounded-md bg-card border border-border p-space-6 flex flex-col gap-space-4">
-            <div className="flex items-center justify-between">
-              <h2 className="font-card text-card-heading text-on-card">Customer</h2>
-              <Link to="/customers" className="font-support text-support-sm text-primary hover:underline">View profile</Link>
-            </div>
-            <div className="flex items-center gap-space-4">
-              <div className="w-10 h-10 rounded-full bg-pale-blue text-on-pale-blue flex items-center justify-center font-body text-body-medium">
-                {base.customer.split(" ").map((w) => w[0]).join("")}
-              </div>
-              <div>
-                <p className="font-body text-body-medium text-on-card">{base.customer}</p>
-                <p className="font-support text-support-md text-secondary-text">{base.email}</p>
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-space-2 pt-space-2 border-t border-border">
-              <div>
-                <span className="font-support text-support-sm text-secondary-text">Total tickets</span>
-                <p className="font-card text-card-heading text-on-card tabular-nums">4</p>
-              </div>
-              <div>
-                <span className="font-support text-support-sm text-secondary-text">Last interaction</span>
-                <p className="font-body text-body-md text-on-card">Today</p>
-              </div>
-            </div>
-          </div>
-
-          <div className="rounded-md bg-card border border-border p-space-6 flex flex-col gap-space-4">
-            <h2 className="font-card text-card-heading text-on-card">Activity history</h2>
-            <ul className="flex flex-col gap-space-4 border-l border-border pl-space-4">
-              {activity.map((a) => (
-                <li key={a.time + a.text} className="flex flex-col gap-0.5">
-                  <span className="font-support text-support-md text-on-card">{a.text}</span>
-                  <span className="font-support text-support-sm text-secondary-text tabular-nums">{a.time}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </aside>
+        )}
       </div>
     </DashboardLayout>
   );

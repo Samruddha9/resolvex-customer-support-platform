@@ -3,6 +3,7 @@ import type { MembershipRole } from "@prisma/client";
 import { AppError } from "../../middleware/error-handler";
 import * as customerService from "./customers.service";
 import type { ListCustomersQuery } from "./customers.schemas";
+import type { ListCustomerTicketsQuery } from "../tickets/tickets.schemas";
 
 function workspaceContext(req: Request): {
   actorUserId: string;
@@ -45,6 +46,22 @@ export async function getById(req: Request, res: Response, next: NextFunction): 
       role
     );
     res.status(200).json({ customer });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function listTickets(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { businessId, role } = workspaceContext(req);
+    res.status(200).json(
+      await customerService.listCustomerTickets(
+        businessId,
+        role,
+        req.params.customerId,
+        req.query as unknown as ListCustomerTicketsQuery
+      )
+    );
   } catch (err) {
     next(err);
   }

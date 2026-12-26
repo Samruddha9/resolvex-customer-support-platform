@@ -37,8 +37,15 @@ function validateParams(schema: z.ZodType) {
 }
 
 const ownerGuard = [requireAuth, requireMembership, requireRole("OWNER")] as const;
+const agentReadGuard = [
+  requireAuth,
+  requireMembership,
+  requireRole("OWNER", "AGENT"),
+] as const;
 
 teamRouter.get("/", ...ownerGuard, teamController.getOverview);
+
+teamRouter.get("/agents", ...agentReadGuard, teamController.listAgents);
 
 teamRouter.post(
   "/invitations",

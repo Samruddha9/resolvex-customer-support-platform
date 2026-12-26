@@ -19,6 +19,15 @@ export async function getOverview(req: Request, res: Response, next: NextFunctio
   }
 }
 
+export async function listAgents(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { businessId } = workspaceContext(req);
+    res.status(200).json({ agents: await teamService.listAgents(businessId) });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function createInvitation(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const { actorUserId, businessId } = workspaceContext(req);

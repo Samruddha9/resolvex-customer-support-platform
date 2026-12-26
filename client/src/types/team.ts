@@ -36,6 +36,17 @@ export interface TeamOverview {
   invitations: TeamInvitation[];
 }
 
+/**
+ * Active AGENT membership from GET /api/v1/team/agents.
+ * Used for ticket assignee pickers; `membershipId` is the assigneeId value.
+ */
+export interface TeamAgent {
+  membershipId: string;
+  userId: string;
+  name: string;
+  email: string;
+}
+
 export interface CreateInvitationInput {
   email: string;
 }

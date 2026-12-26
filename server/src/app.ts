@@ -6,6 +6,7 @@ import { healthRouter } from "./modules/health/health.routes";
 import { authRouter } from "./modules/authentication/auth.routes";
 import { teamRouter } from "./modules/team/team.routes";
 import { customersRouter } from "./modules/customers/customers.routes";
+import { ticketsRouter } from "./modules/tickets/tickets.routes";
 import { originCheck } from "./middleware/origin-check";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler";
 
@@ -21,6 +22,7 @@ export function createApp() {
   app.use("/api/v1/auth", authRouter);
   app.use("/api/v1/team", teamRouter);
   app.use("/api/v1/customers", customersRouter);
+  app.use("/api/v1/tickets", ticketsRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

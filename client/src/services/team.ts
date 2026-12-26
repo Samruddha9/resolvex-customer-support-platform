@@ -6,6 +6,7 @@ import type {
   InvitationMutationResponse,
   MemberMutationResponse,
   RevokeInvitationResponse,
+  TeamAgent,
   TeamOverview,
 } from "../types/team";
 
@@ -17,6 +18,11 @@ import type {
 export const teamService = {
   getOverview(): Promise<TeamOverview> {
     return apiFetch<TeamOverview>("/team");
+  },
+
+  /** Active AGENT memberships of the current workspace (OWNER and AGENT). */
+  listAgents(): Promise<{ agents: TeamAgent[] }> {
+    return apiFetch<{ agents: TeamAgent[] }>("/team/agents");
   },
 
   createInvitation(input: CreateInvitationInput): Promise<InvitationMutationResponse> {

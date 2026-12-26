@@ -2,6 +2,9 @@ import { Prisma } from "@prisma/client";
 import type { CustomerStatus, MembershipRole } from "@prisma/client";
 import { prisma } from "../../lib/prisma";
 import { AppError } from "../../middleware/error-handler";
+import * as ticketService from "../tickets/tickets.service";
+import type { ListCustomerTicketsQuery } from "../tickets/tickets.schemas";
+import type { TicketListResult } from "../tickets/tickets.service";
 import type {
   CreateCustomerInput,
   ListCustomersQuery,
@@ -23,10 +26,26 @@ export interface CustomerListItemDto {
   updatedAt: Date;
 }
 
+export interface CustomerTicketStatsDto {
+  total: number;
+  open: number;
+  inProgress: number;
+  waiting: number;
+  resolved: number;
+}
+
 export interface CustomerDetailDto extends CustomerListItemDto {
   /** Present only in OWNER responses; omitted entirely for AGENT. */
   notes?: string | null;
+  ticketStats: CustomerTicketStatsDto;
+  lastTicketInteractionAt: Date | null;
 }
+
+/** Detail DTO before ticket summary fields are attached. */
+type CustomerBaseDetailDto = Omit<
+  CustomerDetailDto,
+  "ticketStats" | "lastTicketInteractionAt"
+>;
 
 export interface CustomerListResult {
   customers: CustomerListItemDto[];
@@ -66,9 +85,102 @@ function toListItem(customer: CustomerRecord): CustomerListItemDto {
   };
 }
 
-function toDetailDto(customer: CustomerRecord, includeNotes: boolean): CustomerDetailDto {
+function toDetailDto(
+  customer: CustomerRecord,
+  includeNotes: boolean
+): CustomerBaseDetailDto {
   const base = toListItem(customer);
   return includeNotes ? { ...base, notes: customer.notes } : base;
+}
+
+async function ticketSummaryFor(customerId: string): Promise<{
+  ticketStats: CustomerTicketStatsDto;
+  lastTicketInteractionAt: Date | null;
+}> {
+  const [groups, aggregate, latestNote] = await Promise.all([
+    prisma.ticket.groupBy({
+      by: ["status"],
+      where: { customerId },
+      _count: { _all: true },
+    }),
+    prisma.ticket.aggregate({
+      where: { customerId },
+      _max: { updatedAt: true },
+    }),
+    prisma.internalNote.findFirst({
+      where: { ticket: { customerId } },
+      orderBy: { createdAt: "desc" },
+      select: { createdAt: true },
+    }),
+  ]);
+
+  const stats: CustomerTicketStatsDto = {
+    total: 0,
+    open: 0,
+    inProgress: 0,
+    waiting: 0,
+    resolved: 0,
+  };
+  for (const group of groups) {
+    const count = group._count._all;
+    stats.total += count;
+    switch (group.status) {
+      case "OPEN":
+        stats.open = count;
+        break;
+      case "IN_PROGRESS":
+        stats.inProgress = count;
+        break;
+      case "WAITING":
+        stats.waiting = count;
+        break;
+      case "RESOLVED":
+        stats.resolved = count;
+        break;
+    }
+  }
+
+  const timestamps = [aggregate._max.updatedAt, latestNote?.createdAt].filter(
+    (value): value is Date => value instanceof Date
+  );
+  const lastTicketInteractionAt =
+    timestamps.length > 0
+      ? new Date(Math.max(...timestamps.map((t) => t.getTime())))
+      : null;
+
+  return { ticketStats: stats, lastTicketInteractionAt };
+}
+
+async function withTicketSummary(
+  dto: CustomerBaseDetailDto
+): Promise<CustomerDetailDto> {
+  return { ...dto, ...(await ticketSummaryFor(dto.customerId)) };
+}
+
+async function assertCustomerVisible(
+  businessId: string,
+  customerId: string,
+  role: MembershipRole
+): Promise<void> {
+  const customer = await prisma.customer.findFirst({
+    where: { id: customerId, businessId },
+    select: { id: true, status: true },
+  });
+  if (!customer) throw customerNotFound();
+  // Archived records are OWNER-only; AGENT receives 404 (no existence leak).
+  if (customer.status === "ARCHIVED" && role !== "OWNER") {
+    throw customerNotFound();
+  }
+}
+
+export async function listCustomerTickets(
+  businessId: string,
+  role: MembershipRole,
+  customerId: string,
+  query: ListCustomerTicketsQuery
+): Promise<TicketListResult> {
+  await assertCustomerVisible(businessId, customerId, role);
+  return ticketService.listCustomerTickets(businessId, customerId, query);
 }
 
 function isUniqueViolation(err: unknown): boolean {
@@ -160,7 +272,7 @@ export async function getCustomer(
   if (customer.status === "ARCHIVED" && role !== "OWNER") {
     throw customerNotFound();
   }
-  return toDetailDto(customer, role === "OWNER");
+  return withTicketSummary(toDetailDto(customer, role === "OWNER"));
 }
 
 export async function createCustomer(
@@ -198,7 +310,7 @@ export async function createCustomer(
       return created;
     });
 
-    return toDetailDto(customer, true);
+    return withTicketSummary(toDetailDto(customer, true));
   } catch (err) {
     if (isUniqueViolation(err)) throw emailExists();
     throw err;
@@ -256,7 +368,7 @@ export async function updateCustomer(
   }
 
   if (changedFields.length === 0) {
-    return toDetailDto(current, true);
+    return withTicketSummary(toDetailDto(current, true));
   }
 
   try {
@@ -280,7 +392,7 @@ export async function updateCustomer(
       return updated;
     });
 
-    return toDetailDto(customer, true);
+    return withTicketSummary(toDetailDto(customer, true));
   } catch (err) {
     if (isUniqueViolation(err)) throw emailExists();
     throw err;
@@ -296,7 +408,7 @@ async function setCustomerArchived(
   const fromStatus: CustomerStatus = archive ? "ACTIVE" : "ARCHIVED";
   const toStatus: CustomerStatus = archive ? "ARCHIVED" : "ACTIVE";
 
-  return prisma.$transaction(async (tx) => {
+  const dto = await prisma.$transaction(async (tx) => {
     const current = await tx.customer.findFirst({
       where: { id: customerId, businessId },
     });
@@ -347,6 +459,8 @@ async function setCustomerArchived(
 
     return toDetailDto(customer, true);
   });
+
+  return withTicketSummary(dto);
 }
 
 export function archiveCustomer(

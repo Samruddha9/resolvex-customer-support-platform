@@ -10,6 +10,7 @@ import {
   listCustomersQuerySchema,
   updateCustomerSchema,
 } from "./customers.schemas";
+import { listCustomerTicketsQuerySchema } from "../tickets/tickets.schemas";
 import * as customerController from "./customers.controller";
 
 export const customersRouter = Router();
@@ -58,6 +59,14 @@ customersRouter.get(
   ...readGuard,
   validateParams(customerParamsSchema),
   customerController.getById
+);
+
+customersRouter.get(
+  "/:customerId/tickets",
+  ...readGuard,
+  validateParams(customerParamsSchema),
+  validateQuery(listCustomerTicketsQuerySchema),
+  customerController.listTickets
 );
 
 customersRouter.post(

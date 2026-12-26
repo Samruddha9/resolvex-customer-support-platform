@@ -1,8 +1,9 @@
 # ResolveX — Development Phases
 
 **Document:** Phases.md  
-**Version:** 1.0  
-**Status:** Draft for Approval
+**Version:** 1.1
+**Status:** Approved Roadmap — Phase 5 Complete
+**Last Updated:** 26 December 2026
 
 ---
 
@@ -95,16 +96,28 @@ Tasks:
 
 **Objective:** Implement user and customer administration.
 
-**Status:** Phase 4A/4B (Team Management backend + frontend) implemented per the approved Phase 4 Team Management Contract — `Business-Decisions.md` Section 5; verified end-to-end with 40/40 Playwright E2E tests. Phase 4C (Customer Management backend) and Phase 4D (Customer Management frontend integration) implemented per the approved Customer Management Contract — `Business-Decisions.md` Section 6; backend verified with 149/149 server tests, frontend verified with lint/typecheck/build and independent stage audits. Customer Management E2E coverage and component-level tests remain optional follow-ups.
+**Status:** Complete.
 
-Tasks:
+Phase 4A/4B (Team Management backend and frontend) were implemented according to the approved Phase 4 Team Management Contract and independently verified, including 40/40 Playwright E2E tests.
+
+Phase 4C (Customer Management backend) and Phase 4D (Customer Management frontend integration) were implemented and accepted.
+
+Verification included:
+- Backend tests: 149/149 passed before subsequent Phase 5 work.
+- Team and invitation E2E tests: 40/40 passed.
+- Customer E2E tests: 11/11 passed.
+- Total Playwright E2E tests: 51/51 passed.
+- Frontend component/helper tests: 55/55 passed.
+- Frontend lint, typecheck and production build passed.
+
+**Tasks:**
 - Invite team members.
 - Accept team invitations.
 - Manage agent accounts.
 - Assign and enforce roles.
 - Activate and deactivate team members.
 - Create and manage customer records.
-- Display customer information and ticket history.
+- Display customer information.
 - Enforce workspace-level access restrictions.
 
 **Deliverables:**
@@ -114,28 +127,169 @@ Tasks:
 
 **Completion criteria:** Owners can manage their teams and customer records without cross-workspace access.
 
+Customer ticket history and real ticket statistics were intentionally deferred to Phase 5 and are now implemented.
+
 ### Phase 5 — Core Ticket Management
 
-**Objective:** Build the central ticket-management functionality.
+**Objective:** Build the central ticket-management functionality and integrate real ticket information into Customer Management.
 
-Tasks:
-- Create tickets.
-- Generate unique ticket references.
-- Display the ticket inbox.
-- Search, filter and sort tickets.
-- Assign and reassign tickets.
-- Change ticket status.
-- Change ticket priority.
-- Add internal notes.
-- Display ticket activity history.
-- Enforce ticket-level authorization.
+<badge color="success">Complete and accepted — 26 December 2026</badge>
 
-**Deliverables:**
-- Functional ticket inbox.
-- Functional ticket details.
-- Ticket lifecycle management.
+Phase 5 was delivered through three independently reviewed and accepted stages.
 
-**Completion criteria:** Authorized users can create, view, assign, update and manage tickets according to the approved business rules.
+#### Phase 5A — Ticket Management Database Foundation
+
+**Status:** Complete and accepted.
+
+Implemented:
+- Ticket database model.
+- InternalNote database model.
+- Per-business ticket sequence model.
+- Ticket status, priority and category enums.
+- Unique per-business ticket references.
+- Concurrency-safe ticket reference generation.
+- Customer-ticket relationship.
+- Assignee and creator relationships.
+- Ticket-related audit action definitions.
+- Database migrations and relationship constraints.
+
+Verification:
+- Prisma schema validation passed.
+- Migrations applied successfully to development and test databases.
+- No schema drift identified.
+- TypeScript checks passed.
+- Backend tests passed.
+
+#### Phase 5B — Ticket Management Backend
+
+**Status:** Complete and accepted.
+
+Implemented:
+- Ticket creation and detail retrieval.
+- Server-side inbox search, filtering, sorting and pagination.
+- Ticket editing.
+- Dedicated status, priority and assignment operations.
+- Append-only internal notes.
+- Workspace-scoped active agent listing.
+- Ticket audit logging.
+- Ticket mutation rate limiting.
+- Customer ticket statistics.
+- Paginated customer ticket history.
+- Same-business customer and assignee validation.
+- Archived-customer restrictions.
+- Transactional mutation and concurrency protection.
+
+Verification:
+- Backend test suite: 205/205 passed.
+- TypeScript checks passed.
+- Prisma schema validation passed.
+- Migration verification completed.
+- Independent implementation audits completed.
+- No mandatory corrections remained at acceptance.
+
+#### Phase 5C — Ticket Management Frontend Integration
+
+**Status:** Complete and accepted.
+
+Implemented through six controlled stages:
+
+**5C-1 — Frontend Foundation**
+- Ticket types and DTOs.
+- Ticket API service functions.
+- Enum and display mappings.
+- Date formatting helpers.
+- Customer and team service integration.
+
+**5C-2 — Create Ticket**
+- Real active-customer search and selection.
+- Optional customer preselection through `customerId`.
+- Active-agent selection.
+- Real ticket creation API.
+- Validation and error handling.
+
+**5C-3 — Ticket Inbox**
+- Real server-backed ticket list.
+- Search, filters and sorting.
+- URL-synchronized committed state.
+- Browser Back and Forward support.
+- Server-side pagination.
+- Customer deep-link support.
+- Real ticket references and database-ID navigation.
+
+**5C-4 — Ticket Details**
+- Real ticket detail retrieval.
+- Status, priority and assignment operations.
+- Ticket editing.
+- Append-only internal notes.
+- Optimistic updates with error handling.
+- Removal of fabricated SLA, activity and customer-statistics content.
+- Removal of the customer-facing Public Reply interface until Phase 6.
+
+**5C-5 — Customer Integration**
+- Real Total, Open and Resolved ticket statistics.
+- Real paginated customer ticket history.
+- Five tickets per history page.
+- Ticket navigation using database IDs.
+- Customer-to-ticket creation deep-link integration.
+- Preservation of the approved Customer Management design.
+
+**5C-6 — Polish, Accessibility and Verification**
+- Serialized ticket mutations and internal-note preservation.
+- Redirect timeout cleanup.
+- Keyboard-accessible customer picker.
+- Accessible validation and pagination semantics.
+- Improved customer-prefill error handling.
+- Minor Inbox search normalization.
+- Additional component and concurrency tests.
+
+**Frontend verification:**
+- Vitest: 18 test files, 194/194 tests passed.
+- TypeScript typecheck: clean.
+- ESLint: 0 errors and 0 warnings.
+- Production build: successful.
+- Independent implementation audit: PASS WITH OBSERVATIONS.
+- Final reassurance audit: PASS.
+- No unresolved critical or major issues.
+
+#### Phase 5 Overall Completion Criteria
+
+All approved Phase 5 tasks and deliverables are implemented.
+
+- Database foundation completed and accepted.
+- Backend completed and accepted.
+- Frontend integration completed and accepted.
+- Customer statistics and ticket history use real backend data.
+- Security and tenant-isolation requirements were verified.
+- Relevant automated tests pass.
+- No unresolved mandatory corrections remain.
+- All three stages were formally accepted by the project owner.
+
+**Phase 5 implementation status: COMPLETE.**
+
+#### Phase 5 Deferred Observations
+
+The following six observations were identified during the final Stage 5C-6 independent audit.
+
+All six are documented as **non-blocking deferred follow-up items**.
+
+They do not prevent Stage 5C or Phase 5 acceptance. No implementation work for these items is currently authorized.
+
+| ID | Observation | Classification | Status |
+|---|---|---|---|
+| O1 | `ticketRef` is updated inside React state updater functions. This is technically an impure updater pattern and may be invoked more than once under StrictMode. The current operation is idempotent; a narrow timing concern was also identified around queued mutations reading a previous snapshot. | Minor React implementation concern | Deferred |
+| O2 | A conflict-triggered refetch may overwrite a newer queued mutation's displayed result in a narrow scenario involving an external state conflict and another queued mutation. Server data remains correct, but the UI may temporarily display stale information. | Rare UI consistency edge case | Deferred |
+| O3 | Pressing ArrowUp while the customer picker is closed attempts to focus an option before the listbox mounts. Focus does not move. This is a harmless keyboard interaction inconsistency. | Minor accessibility polish | Deferred |
+| O4 | The `saveEdit` queued mutation does not have the same pre-call mounted/ticket-ID guard as the other mutation paths. Post-call state guards remain in place, and the API targets the captured ticket ID. | Defensive lifecycle consistency | Deferred |
+| O5 | Internal-note submission uses React `pendingFields` state rather than the synchronous `pendingRef` guard. A theoretical same-frame double submission remains possible. | Narrow duplicate-submission edge case | Deferred |
+| O6 | Dedicated tests were not added for Inbox search `q` trimming and `aria-current="page"` pagination because the relevant test files were outside the authorized eight-file Stage 5C-6 scope. Both changes passed the full existing verification suite. | Test-coverage improvement | Deferred |
+
+**Handling rules for these observations:**
+- They are not classified as critical or major defects.
+- They do not invalidate the completed implementation.
+- They are not mandatory Phase 5 acceptance conditions.
+- They must remain documented until resolved or explicitly retired.
+- Any future implementation or test work requires separate authorization.
+- Their deferred status must not be interpreted as approval to expand another phase's scope.
 
 ### Phase 6 — Customer Portal and Communication
 
@@ -313,6 +467,10 @@ A phase is considered complete only when:
 6. The user approves progression to the next phase.
 
 Completing a phase does not automatically authorize work in the next phase.
+
+Documented non-blocking deferred observations do not prevent phase acceptance when the project owner explicitly accepts them as deferred items.
+
+Formal phase acceptance and Git checkpoints are separate decisions. A completed phase does not automatically authorize Git staging, commits or remote pushes.
 
 ---
 
