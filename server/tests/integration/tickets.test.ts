@@ -3,6 +3,7 @@ import request from "supertest";
 import type { Express } from "express";
 import type { Agent } from "supertest";
 import { prisma } from "../../src/lib/prisma";
+import { hashToken } from "../../src/lib/tokens";
 import { createTestApp, uniqueClientIp } from "../helpers/app";
 import {
   trackCreatedUser,
@@ -805,5 +806,197 @@ describe("ticket rate limiting", () => {
     // Read endpoints carry no mutation limiter.
     const listRes = await send(owner.agent, "get", "/api/v1/tickets");
     expect(listRes.status).toBe(200);
+  });
+});
+
+describe("staff-create access link (Phase 6 §8.7)", () => {
+  function rawTokenFromAccessUrl(accessUrl: string): string {
+    const token = new URL(accessUrl).searchParams.get("token");
+    expect(token).toBeTruthy();
+    return token as string;
+  }
+
+  it("issues exactly one STAFF_CREATE link with one-time URL, hash-only persistence and audit", async () => {
+    const owner = await registerOwner();
+    const businessId = owner.res.body.business.id;
+    const ownerUserId = owner.res.body.user.id;
+    const customerId = await createCustomer(owner.agent);
+
+    const res = await createTicket(owner.agent, customerId);
+    expect(res.status).toBe(201);
+    const ticketId = res.body.ticket.ticketId as string;
+
+    // One-time disclosure: URL + expiry in the creation response only.
+    expect(res.body.access.url).toContain("/support/access?token=");
+    expect(res.body.access.expiresAt).toBeTruthy();
+    const rawToken = rawTokenFromAccessUrl(res.body.access.url as string);
+    const expiresAt = new Date(res.body.access.expiresAt as string);
+    const ttlMs = expiresAt.getTime() - Date.now();
+    expect(ttlMs).toBeGreaterThan(29 * 24 * 60 * 60 * 1000);
+    expect(ttlMs).toBeLessThanOrEqual(30 * 24 * 60 * 60 * 1000);
+
+    // Exactly one token, STAFF_CREATE, ACTIVE, hash-only persistence.
+    const links = await prisma.customerAccessToken.findMany({ where: { ticketId } });
+    expect(links).toHaveLength(1);
+    const link = links[0];
+    expect(link.source).toBe("STAFF_CREATE");
+    expect(link.status).toBe("ACTIVE");
+    expect(link.customerId).toBe(customerId);
+    expect(link.businessId).toBe(businessId);
+    expect(link.createdByUserId).toBe(ownerUserId);
+    expect(link.tokenHash).toBe(hashToken(rawToken));
+    expect(link.tokenHash).not.toBe(rawToken);
+    expect(link.expiresAt.getTime()).toBe(expiresAt.getTime());
+
+    // Audit: TICKET_CREATED + CUSTOMER_ACCESS_ISSUED, safe metadata only.
+    const audits = await prisma.auditLog.findMany({
+      where: { businessId, targetId: ticketId },
+      orderBy: { createdAt: "asc" },
+    });
+    const issueAudit = audits.find((a) => a.action === "CUSTOMER_ACCESS_ISSUED");
+    expect(issueAudit).toBeTruthy();
+    expect(issueAudit!.actorUserId).toBe(ownerUserId);
+    expect(issueAudit!.metadata).toEqual({
+      accessLinkId: link.id,
+      source: "STAFF_CREATE",
+    });
+    const auditJson = JSON.stringify(audits.map((a) => a.metadata));
+    expect(auditJson).not.toContain(rawToken);
+    expect(auditJson).not.toContain(res.body.access.url);
+    expect(auditJson).not.toContain(link.tokenHash);
+
+    // Later reads never disclose the raw token or URL.
+    const detail = await send(owner.agent, "get", `/api/v1/tickets/${ticketId}`);
+    expect(detail.status).toBe(200);
+    expect(JSON.stringify(detail.body)).not.toContain(rawToken);
+    expect(JSON.stringify(detail.body)).not.toContain("accessUrl");
+
+    const list = await send(owner.agent, "get", `/api/v1/tickets/${ticketId}/access-links`);
+    expect(list.status).toBe(200);
+    expect(list.body.accessLinks).toHaveLength(1);
+    expect(list.body.accessLinks[0].source).toBe("STAFF_CREATE");
+    expect(list.body.accessLinks[0].status).toBe("ACTIVE");
+    const listJson = JSON.stringify(list.body);
+    expect(listJson).not.toContain(rawToken);
+    expect(listJson).not.toContain(res.body.access.url);
+    expect(listJson).not.toContain(link.tokenHash);
+
+    // The disclosed URL is usable: exchange yields a customer session.
+    const exchange = await send(
+      request.agent(app),
+      "post",
+      "/api/v1/portal/session/exchange",
+      { token: rawToken }
+    );
+    expect(exchange.status).toBe(200);
+    expect(exchange.body.ticketId).toBe(ticketId);
+  });
+
+  it("preserves manual issue/reissue/revoke lifecycle after auto-issuance", async () => {
+    const owner = await registerOwner();
+    const customerId = await createCustomer(owner.agent);
+    const res = await createTicket(owner.agent, customerId);
+    const ticketId = res.body.ticket.ticketId as string;
+
+    const autoLink = await prisma.customerAccessToken.findFirstOrThrow({
+      where: { ticketId },
+    });
+
+    // Manual issue is still refused while the auto-issued link is ACTIVE.
+    const issue = await send(owner.agent, "post", `/api/v1/tickets/${ticketId}/access-links`);
+    expect(issue.status).toBe(409);
+    expect(issue.body.error.code).toBe("ACCESS_LINK_ACTIVE_EXISTS");
+
+    // Reissue rotates: old STAFF_CREATE link revoked, new STAFF_REISSUED link.
+    const reissue = await send(
+      owner.agent,
+      "post",
+      `/api/v1/tickets/${ticketId}/access-links/reissue`
+    );
+    expect(reissue.status).toBe(200);
+    expect(reissue.body.accessLink.accessLinkId).not.toBe(autoLink.id);
+    expect(reissue.body.accessLink.source).toBe("STAFF_REISSUED");
+    expect(reissue.body.accessUrl).toContain("/support/access?token=");
+    const rotated = await prisma.customerAccessToken.findUniqueOrThrow({
+      where: { id: autoLink.id },
+    });
+    expect(rotated.status).toBe("REVOKED");
+    expect(rotated.revokedAt).not.toBeNull();
+
+    // Revoke still works on the rotated link.
+    const newLinkId = reissue.body.accessLink.accessLinkId as string;
+    const revoke = await send(
+      owner.agent,
+      "post",
+      `/api/v1/tickets/${ticketId}/access-links/${newLinkId}/revoke`
+    );
+    expect(revoke.status).toBe(200);
+    const revoked = await prisma.customerAccessToken.findUniqueOrThrow({
+      where: { id: newLinkId },
+    });
+    expect(revoked.status).toBe("REVOKED");
+
+    // After revocation, manual issue succeeds again — unchanged semantics.
+    const issueAgain = await send(owner.agent, "post", `/api/v1/tickets/${ticketId}/access-links`);
+    expect(issueAgain.status).toBe(201);
+    expect(issueAgain.body.accessLink.source).toBe("STAFF_ISSUED");
+  });
+
+  it("creates no ticket, token or audit rows when creation fails mid-transaction", async () => {
+    const owner = await registerOwner();
+    const businessId = owner.res.body.business.id;
+    const customerId = await createCustomer(owner.agent);
+
+    // Fail the CUSTOMER_ACCESS_ISSUED audit insert so the transaction must
+    // roll back the ticket AND the access token atomically.
+    const fn = "resolvex_inject_fail_staff_create";
+    const trigger = "resolvex_trig_fail_staff_create";
+    await prisma.$executeRawUnsafe(`
+      CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger AS $$
+      BEGIN RAISE EXCEPTION 'injected audit failure'; END;
+      $$ LANGUAGE plpgsql
+    `);
+    await prisma.$executeRawUnsafe(`
+      CREATE TRIGGER ${trigger} BEFORE INSERT ON "AuditLog"
+      FOR EACH ROW WHEN (NEW.action = 'CUSTOMER_ACCESS_ISSUED'::"AuditAction"
+                         AND NEW."businessId" = '${businessId}')
+      EXECUTE FUNCTION ${fn}()
+    `);
+    try {
+      const res = await createTicket(owner.agent, customerId);
+      expect(res.status).toBe(500);
+    } finally {
+      await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS ${trigger} ON "AuditLog"`);
+      await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS ${fn}()`);
+    }
+
+    expect(await prisma.ticket.count({ where: { businessId } })).toBe(0);
+    expect(await prisma.customerAccessToken.count({ where: { businessId } })).toBe(0);
+    expect(
+      await prisma.auditLog.count({
+        where: { businessId, action: { in: ["TICKET_CREATED", "CUSTOMER_ACCESS_ISSUED"] } },
+      })
+    ).toBe(0);
+  });
+
+  it("still rejects archived customers and invalid assignees with no side effects", async () => {
+    const owner = await registerOwner();
+    const businessId = owner.res.body.business.id;
+    const customerId = await createCustomer(owner.agent);
+
+    const archived = await send(owner.agent, "post", `/api/v1/customers/${customerId}/archive`);
+    expect(archived.status).toBe(200);
+    const onArchived = await createTicket(owner.agent, customerId);
+    expect(onArchived.status).toBe(409);
+    expect(onArchived.body.error.code).toBe("CUSTOMER_ARCHIVED");
+
+    const activeCustomerId = await createCustomer(owner.agent);
+    const badAssignee = await createTicket(owner.agent, activeCustomerId, {
+      assigneeId: "nonexistent-membership",
+    });
+    expect(badAssignee.status).toBe(404);
+
+    expect(await prisma.ticket.count({ where: { businessId } })).toBe(0);
+    expect(await prisma.customerAccessToken.count({ where: { businessId } })).toBe(0);
   });
 });

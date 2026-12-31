@@ -11,6 +11,12 @@ interface CustomerPortalLayoutProps {
   subtitle?: string;
   /** Tailwind max-width class for the header container */
   containerClass?: string;
+  /** Branded business display name; defaults preserve legacy screens. */
+  businessName?: string;
+  /** Public portal home path for the brand link and nav actions. */
+  homePath?: string;
+  /** Path for the header "Submit request" action in nav mode. */
+  submitPath?: string;
 }
 
 export function CustomerPortalLayout({
@@ -20,18 +26,21 @@ export function CustomerPortalLayout({
   backLabel = "Back to portal",
   subtitle,
   containerClass = "max-w-5xl",
+  businessName = "Northstar Electronics",
+  homePath = "/support/northstar-electronics",
+  submitPath = "/support/northstar-electronics/submit",
 }: CustomerPortalLayoutProps) {
   return (
     <div className="min-h-screen flex flex-col bg-surface">
       {/* Branded business header — no internal sidebar */}
       <header className="bg-card border-b border-border sticky top-0 z-20">
         <div className={`${containerClass} mx-auto px-space-4 lg:px-space-8 h-16 flex items-center justify-between gap-space-4`}>
-          <Link to="/support/northstar-electronics" className="flex items-center gap-space-2">
+          <Link to={homePath} className="flex items-center gap-space-2">
             <div className="w-9 h-9 rounded bg-primary-navy text-on-primary-navy flex items-center justify-center shrink-0">
               <Compass className="w-5 h-5" aria-hidden="true" />
             </div>
             <div>
-              <span className="font-card text-card-heading text-primary-navy">Northstar Electronics</span>
+              <span className="font-card text-card-heading text-primary-navy">{businessName}</span>
               <span className="hidden sm:inline font-support text-support-sm text-secondary-text ml-space-2">
                 {subtitle ?? (headerMode === "nav" ? "Support Center" : "Ticket Tracker")}
               </span>
@@ -44,7 +53,7 @@ export function CustomerPortalLayout({
                 Track ticket
               </Link>
               <Link
-                to="/support/northstar-electronics/submit"
+                to={submitPath}
                 className="rounded bg-primary text-on-primary px-space-4 py-space-2 font-label text-label-lg hover:bg-primary-hover"
               >
                 Submit request

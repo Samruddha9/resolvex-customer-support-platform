@@ -8,6 +8,14 @@ import { Input, Select, Textarea } from "../../components/ui/controls";
 import { ApiError } from "../../services/api";
 import { teamService } from "../../services/team";
 import { ticketsService } from "../../services/tickets";
+import { TicketConversation } from "./TicketConversation";
+import { AttachmentList } from "../../components/attachments/AttachmentList";
+import { AttachmentPicker } from "../../components/attachments/AttachmentPicker";
+import { AttachmentUploadStatus } from "../../components/attachments/AttachmentUploadStatus";
+import { DeleteAttachmentDialog } from "../../components/attachments/DeleteAttachmentDialog";
+import { useTicketAttachments } from "../../hooks/useTicketAttachments";
+import { useStagedUploads, type UploadFn } from "../../hooks/useStagedUploads";
+import { uploadAttachment } from "../../services/attachments";
 import type {
   TicketCategory,
   TicketDetail,
@@ -119,6 +127,11 @@ export default function TicketDetailsScreen({ params }: ScreenProps) {
   const [editAttempted, setEditAttempted] = useState(false);
 
   const [noteDraft, setNoteDraft] = useState("");
+
+  // 6D.7 — staff attachment list/download/delete + note-attachment staging.
+  const att = useTicketAttachments(ticketId);
+  const noteUploads = useStagedUploads();
+  const noteUploadFnsRef = useRef(new Map<string, UploadFn>());
 
   // Refs read by queued mutation jobs: latest screen identity, latest
   // confirmed ticket, mounted flag, synchronous pending guard, and the
@@ -446,6 +459,24 @@ export default function TicketDetailsScreen({ params }: ScreenProps) {
         return { ...prev, ticket };
       });
       setNoteDraft("");
+
+      // 6D.7 D-B pattern for notes: upload staged files against the created
+      // note id — one request per file, per-file idempotency keys.
+      const queuedIds = new Set(
+        noteUploads.items.filter((it) => it.status === "queued").map((it) => it.id)
+      );
+      if (queuedIds.size > 0) {
+        const upload: UploadFn = (file, key) =>
+          uploadAttachment(
+            `/tickets/${encodeURIComponent(ticketId)}/notes/${encodeURIComponent(note.noteId)}/attachments`,
+            file,
+            key
+          );
+        for (const id of queuedIds) noteUploadFnsRef.current.set(id, upload);
+        await noteUploads.uploadAll(upload, queuedIds);
+        noteUploads.clearFinished();
+        att.refresh();
+      }
     } catch (err) {
       setActionError(mutationErrorMessage(err, "Couldn't add the note. Please try again."));
     } finally {
@@ -496,6 +527,16 @@ export default function TicketDetailsScreen({ params }: ScreenProps) {
         {actionError && (
           <p className="rounded border border-status-urgent text-status-urgent-text bg-status-urgent-bg px-space-4 py-space-2 font-body text-body-md" role="alert">
             {actionError}
+          </p>
+        )}
+        {att.actionError && (
+          <p className="rounded border border-status-urgent text-status-urgent-text bg-status-urgent-bg px-space-4 py-space-2 font-body text-body-md" role="alert">
+            {att.actionError}
+          </p>
+        )}
+        {att.listState.kind === "error" && (
+          <p className="rounded border border-border bg-subtle px-space-4 py-space-2 font-body text-body-md text-on-card" role="alert">
+            {att.listState.message}
           </p>
         )}
         {notice && (
@@ -634,6 +675,17 @@ export default function TicketDetailsScreen({ params }: ScreenProps) {
                   <p className="font-body text-body-md text-on-card max-w-prose whitespace-pre-wrap">{ticket.description}</p>
                 </article>
 
+                <TicketConversation
+                  key={ticket.ticketId}
+                  ticketId={ticket.ticketId}
+                  attachments={att.attachments}
+                  onRefreshAttachments={att.refresh}
+                  onDownloadAttachment={att.download}
+                  onDeleteRequest={att.requestDelete}
+                  downloadingId={att.downloadingId}
+                  deletingId={att.deletingId}
+                />
+
                 {ticket.notes.map((note) => (
                   <article key={note.noteId} className="rounded-md bg-note-bg border border-note-border p-space-6 flex flex-col gap-space-2">
                     <header className="flex items-center justify-between gap-space-2">
@@ -651,6 +703,24 @@ export default function TicketDetailsScreen({ params }: ScreenProps) {
                       </span>
                     </header>
                     <p className="font-body text-body-md text-note-text max-w-prose whitespace-pre-wrap">{note.body}</p>
+                    {(() => {
+                      const noteAtts = att.noteAttachments(note.noteId);
+                      return noteAtts.length > 0 ? (
+                        <AttachmentList
+                          attachments={noteAtts}
+                          audience="staff"
+                          onDownload={(a) => {
+                            if ("parentType" in a) void att.download(a);
+                          }}
+                          onDeleteRequest={(a) => {
+                            if ("parentType" in a) att.requestDelete(a);
+                          }}
+                          deletingId={att.deletingId}
+                          downloadingId={att.downloadingId}
+                          label="Note attachments"
+                        />
+                      ) : null;
+                    })()}
                   </article>
                 ))}
               </div>
@@ -669,9 +739,29 @@ export default function TicketDetailsScreen({ params }: ScreenProps) {
                     placeholder="Write an internal note for your team..."
                     aria-label="Internal note"
                   />
-                  <div className="flex items-center justify-between">
-                    <span className="font-support text-support-sm text-secondary-text tabular-nums">
-                      {noteDraft.length}/{NOTE_MAX_LENGTH}
+                  {noteUploads.items.length > 0 && (
+                    <AttachmentUploadStatus
+                      items={noteUploads.items}
+                      onRetry={(id) => {
+                        const fn = noteUploadFnsRef.current.get(id);
+                        if (fn) void noteUploads.retryItem(id, fn);
+                      }}
+                    />
+                  )}
+                  <div className="flex items-center justify-between gap-space-4">
+                    <span className="flex items-center gap-space-3">
+                      <AttachmentPicker
+                        staged={noteUploads.items
+                          .filter((it) => it.status === "queued")
+                          .map(({ id, file, idempotencyKey }) => ({ id, file, idempotencyKey }))}
+                        onStage={noteUploads.stageFiles}
+                        onRemove={noteUploads.removeStaged}
+                        disabled={noteUploads.isUploading}
+                        ariaLabel="Attach files to internal note"
+                      />
+                      <span className="font-support text-support-sm text-secondary-text tabular-nums">
+                        {noteDraft.length}/{NOTE_MAX_LENGTH}
+                      </span>
                     </span>
                     <button
                       type="button"
@@ -791,6 +881,12 @@ export default function TicketDetailsScreen({ params }: ScreenProps) {
           </div>
         )}
       </div>
+
+      <DeleteAttachmentDialog
+        attachment={att.pendingDelete}
+        onClose={att.closeDelete}
+        onConfirm={att.confirmDelete}
+      />
     </DashboardLayout>
   );
 }

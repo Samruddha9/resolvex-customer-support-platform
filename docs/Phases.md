@@ -2,8 +2,8 @@
 
 **Document:** Phases.md  
 **Version:** 1.1
-**Status:** Approved Roadmap — Phase 5 Complete
-**Last Updated:** 26 December 2026
+**Status:** Approved Roadmap — Phase 6 Complete
+**Last Updated:** 1 January 2027
 
 ---
 
@@ -313,6 +313,90 @@ Tasks:
 - Secure customer ticket access.
 
 **Completion criteria:** Customers can submit and track their own tickets and communicate with the business without accessing internal information or other customers' tickets.
+
+#### Phase 6 Implementation Status
+
+**Status:** Complete — formally accepted by the project owner on 1 January 2027 with final verdict **PASS WITH NON-BLOCKING OBSERVATIONS** (see `docs/Business-Decisions.md` §8.39). All accepted stages (6A, 6B, 6C, 6D.1–6D.8, 6E) are implemented, independently audited and verified. Email notifications, Socket.IO/realtime updates and any CLOSED ticket status remain deferred to later phases; production-readiness gates G-1 through G-16 remain open and are listed below — implementation acceptance does not constitute production-readiness verification.
+
+**Accepted stages:**
+
+- **6A — Customer access foundation:** `CustomerAccessToken`/`CustomerSession` models, staff access-link issue/reissue/revoke (`/api/v1/tickets/:ticketId/access-links*`), tolerant customer logout, and the secure access URL `{clientUrl}/support/access?token=…`.
+- **6B — Public submission and portal reads:** idempotent public ticket submission (`POST /api/v1/public/businesses/:businessSlug/tickets`), customer session exchange (`POST /api/v1/portal/session/exchange`), and customer-safe ticket/message reads (`GET /api/v1/portal/tickets/:ticketId[/messages]`).
+- **6C.1:** `MESSAGE_CREATED` audit action (additive enum migration).
+- **6C.2 — Customer replies:** `POST /api/v1/portal/tickets/:ticketId/messages` with dedicated `customerReplyLimiter` (10/15 min/IP), strict `{body}` validation (trimmed 1–10,000 chars), single-transaction message + `Ticket.updatedAt` + audit write.
+- **6C.3 — Staff conversation:** `GET/POST /api/v1/tickets/:ticketId/messages` behind the existing `readGuard`/`mutationGuards` (`ticketLimiter`, OWNER/AGENT only), same pagination contract and four-field message DTO.
+- **6C.4 — Conversation UX, E2E and documentation:** customer portal conversation screen with session exchange, reply composer, cursor pagination and loading/empty/error/expired states; staff ticket-detail conversation section separate from private InternalNotes; shared `ConversationMessageList`/`MessageComposer` components; Playwright E2E coverage.
+- **§8.7 staff auto-issuance:** staff-created tickets atomically receive a `STAFF_CREATE` customer access link; the one-time access URL is returned only in the creation response.
+- **6D.1 — Freeze Requirements:** closed (consolidated contract v0.4 approved `APPROVED—AUTHORITATIVE` 2026-12-28, `Business-Decisions.md` §8.35).
+- **6D.2 — Database Foundations:** attachment schema foundations; implementation contract v1.10 approved; stage formally accepted.
+- **6D.3 — Storage Foundations:** storage provider and validation foundations; implementation contract v1.3 approved; stage formally accepted with non-blocking observations.
+- **6D.4 — Upload Pipeline:** multipart upload staging/persistence, quota enforcement, content validation and attachment lifecycle.
+- **6D.5 — Malware Scanning:** scanner worker with claim leases, recovery, health reporting and degradation gating; scanner TLS client.
+- **6D.6 — Secure Downloads:** scan-gated download authorization, safe DTOs and download audit; internal-note attachments structurally excluded from customer views.
+- **6D.7 — Frontend:** staff and customer attachment staging, upload, listing and download UI integrated into conversations.
+- **6D.8 — Final Verification:** attachment cleanup driver, expiry sweeper, storage conformance/listing tests and cross-stage verification.
+- **6E — Public Customer Submission Frontend:** real `/support/:businessSlug/submit` flow against `POST /api/v1/public/businesses/:businessSlug/tickets`, client validation, per-payload idempotency-key caching, one-time access-link display with copy/open, duplicate-200 handling and secure exchange into ticket tracking.
+
+**Conversation contract (both sides):**
+
+- Public `Message` records only — `InternalNote` is a separate model and is never returned by message endpoints.
+- Oldest-first ordering with opaque Base64URL keyset cursor `{createdAt, id}`; default limit 20, range 1–50; `{messages, pagination:{nextCursor, hasMore}}` envelope.
+- Message DTO exposes exactly `{id, body, senderType, createdAt}` — no sender IDs, emails or other PII.
+- Replies are permitted on every ticket status, never change status/priority/category/assignment, carry no idempotency, and write one `MESSAGE_CREATED` audit entry per reply.
+- Customer identity comes exclusively from the ticket-scoped session cookie; staff identity from the workspace session. Request bodies cannot supply sender identity.
+
+**Deferred (not implemented):** email or other notifications, Socket.IO/realtime updates, and any CLOSED ticket status (the schema supports OPEN, IN_PROGRESS, WAITING, RESOLVED only). Attachment upload/validation and the public customer submission frontend were completed under 6D and 6E respectively and are no longer deferred.
+
+**Phase 6D governance note:** the consolidated Phase 6D attachments/malware-scanning implementation contract (`Phase-6D-Implementation-Contract_DRAFT_v0.4_2026-12-28.md`, version 0.4) was approved by the project owner as `APPROVED—AUTHORITATIVE` on 2026-12-28 and Phase 6D.1 is closed (see `docs/Business-Decisions.md` §8.35). On 2026-12-30 the project owner approved an exact eight-stage Phase 6D roadmap that supersedes the conflicting stage allocation in contract v0.4 / D136 for roadmap purposes only (see `docs/Business-Decisions.md` §8.36). At that date no Phase 6D implementation stage beyond those formally accepted was authorized; each stage required its own separately approved implementation contract. (Historical authorization state — all eight stages were subsequently implemented, independently audited and owner-accepted; see `Business-Decisions.md` §§8.37–8.39.)
+
+#### Phase 6D — Attachments and Malware Scanning: Stage Roadmap
+
+**Owner-approved roadmap (2026-12-30, `docs/Business-Decisions.md` §8.36):**
+
+1. **6D.1 — Freeze Requirements** — closed (consolidated contract v0.4 approved `APPROVED—AUTHORITATIVE` 2026-12-28, §8.35).
+2. **6D.2 — Database Foundations** — implementation contract v1.10 approved; stage formally accepted.
+3. **6D.3 — Storage Foundations** — implementation contract v1.3 approved; stage formally accepted with non-blocking observations (2026-12-30).
+4. **6D.4 — Upload Pipeline** — implemented, independently audited and accepted.
+5. **6D.5 — Malware Scanning** — implemented, independently audited and accepted.
+6. **6D.6 — Secure Downloads** — implemented, independently audited and accepted.
+7. **6D.7 — Frontend** — implemented, independently audited and accepted.
+8. **6D.8 — Final Verification** — implemented, independently audited and accepted.
+
+All eight roadmap stages are complete. Per-stage acceptance details and the consolidated final verification record are in `docs/Business-Decisions.md` §8.37–§8.39. **Gate status as of 1 January 2027:** The OI-1 quota mechanism was resolved by owner decision (2026-12-30) and implemented fail-closed (per-business `attachmentQuotaBytes` override plus `ATTACHMENT_QUOTA_DEFAULT_BYTES`; production values remain a deployment gate, G-7). The multipart parser was approved and implemented (`@fastify/busboy` 3.2.7). The `file-type` dependency remains unapproved; the contract-sanctioned internal file sniffer is implemented as its alternative. `yauzl` and XML-parser dependencies remain unapproved; DOCX/ZIP-measured validation paths reject those formats by design (fail-closed behavior). Local storage-provider inputs and §14 conformance evidence exist, while production provider enablement remains gated (ST-17/G-6 and storage-root/quota environment configuration/G-7). OI-2 `capacity()` remains excluded pending owner approval. All preserved deferred observations remain unchanged. Historical gate text is retained in `Business-Decisions.md` §8.36.
+
+#### Phase 6 Final Verification Evidence (1 January 2027)
+
+Consolidated read-only verification executed against the accepted implementation:
+
+- Prisma schema validation: **valid**.
+- Server TypeScript typecheck and build: **clean**.
+- Server test suite (`vitest run`): **900 passed, 3 skipped** across 55 test files (54 passed, 1 file skipped). The 3 skips are the environment-gated real ClamAV integration tests (`scanner-clamav.test.ts`, C-T27), not ordinary test failures.
+- Client test suite: **282 passed** (28 files).
+- Client lint (`eslint`) and production build (`tsc --noEmit && vite build`): **clean**.
+- Playwright E2E (full suite): **66/66 passed, zero retries**, global cleanup verified (0 remaining test users/businesses).
+
+#### Phase 6 Outstanding Observations and Production Gates (G-1 through G-16)
+
+Implementation acceptance does **not** mean production readiness has been fully verified. The following non-blocking observations and deployment gates remain open; none blocks Phase 6 implementation closure, and those marked as production gates require environment or staging verification before deployment:
+
+| ID | Stage | Description | Blocks Phase 6 closure? | Blocks production deployment? |
+|---|---|---|---|---|
+| G-1 | 6D.8 | Real ClamAV integration tests (C-T27) skipped — no scanner binary in test env; scanner unverified against a real engine | No | Yes |
+| G-2 | 6D.5 | OI-5 scanner retry endpoint observation | No | Verify before prod |
+| G-3 | infra | OI-7 TLS termination for production | No | Yes |
+| G-4 | 6D.2 | OI-10 signature/malware metadata fields | No | Confirm at deploy |
+| G-5 | infra | OI-12 production topology/environment separation | No | Yes |
+| G-6 | 6D.3 | ST-17 Windows reparse/junction behavior in storage root | No | Yes on Windows-hosted prod; verify target OS |
+| G-7 | infra | Production storage root + quota configuration (OI-1 quota inputs) | No | Yes |
+| G-8 | 6D.8 | Live worker + cleanup-driver verification under real load | No | Yes — recommend staging soak |
+| G-9 | docs | VSS §12.3 manifest verification; contract v1.2 draft status | No | No |
+| G-10 | infra | EGAP-5 dependency baseline review | No | Recommended before release |
+| G-11 | 6E | O-2: idempotency key cache is in-memory; resets on unmount/remount | No (accepted) | No — narrow edge case |
+| G-12 | 6A | P2002 catch-all mislabels token-hash conflicts as `TICKET_REFERENCE_CONFLICT` | No | No |
+| G-13 | 6A/6E | `access.url` vs `accessUrl` envelope naming inconsistency | No | No |
+| G-14 | 6E | Portal screens default to "Northstar Electronics"; no public business-profile endpoint | No | Product decision |
+| G-15 | 6E | Clipboard failure silent; `crypto.randomUUID()` requires secure context | No | Verify deploy context |
+| G-16 | 6D.8 | Storage-local test timeout observed under parallel OneDrive load | No | No — test-infra note; suite passes serially |
 
 ### Phase 7 — Notifications and Realtime Updates
 

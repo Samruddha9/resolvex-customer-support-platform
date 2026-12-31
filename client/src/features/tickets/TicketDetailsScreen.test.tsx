@@ -16,6 +16,8 @@ vi.mock("../../services/tickets", () => ({
     updateTicketPriority: vi.fn(),
     assignTicket: vi.fn(),
     addTicketNote: vi.fn(),
+    listTicketMessages: vi.fn(),
+    createTicketMessage: vi.fn(),
     listTickets: vi.fn(),
     createTicket: vi.fn(),
     listCustomerTickets: vi.fn(),
@@ -23,6 +25,16 @@ vi.mock("../../services/tickets", () => ({
 }));
 vi.mock("../../services/team", () => ({
   teamService: { listAgents: vi.fn() },
+}));
+vi.mock("../../services/attachments", () => ({
+  attachmentsService: {
+    listStaff: vi.fn().mockResolvedValue({ attachments: [] }),
+    listPortal: vi.fn(),
+    deleteStaff: vi.fn(),
+  },
+  uploadAttachment: vi.fn(),
+  downloadAttachment: vi.fn(),
+  newIdempotencyKey: () => "test-idem-key-0000000001",
 }));
 vi.mock("../../app/providers/AuthProvider", () => ({
   useAuth: () => ({
@@ -44,6 +56,8 @@ const updateTicketStatus = vi.mocked(ticketsService.updateTicketStatus);
 const updateTicketPriority = vi.mocked(ticketsService.updateTicketPriority);
 const assignTicket = vi.mocked(ticketsService.assignTicket);
 const addTicketNote = vi.mocked(ticketsService.addTicketNote);
+const listTicketMessages = vi.mocked(ticketsService.listTicketMessages);
+const createTicketMessage = vi.mocked(ticketsService.createTicketMessage);
 const listAgents = vi.mocked(teamService.listAgents);
 
 const detail: TicketDetail = {
@@ -105,6 +119,18 @@ beforeEach(() => {
   window.history.pushState({}, "", "/tickets/tick_1");
   getTicket.mockResolvedValue({ ticket: detail });
   listAgents.mockResolvedValue({ agents: [agent] });
+  listTicketMessages.mockResolvedValue({
+    messages: [],
+    pagination: { nextCursor: null, hasMore: false },
+  });
+  createTicketMessage.mockResolvedValue({
+    message: {
+      id: "msg_new",
+      body: "staff reply",
+      senderType: "STAFF",
+      createdAt: "2026-12-02T10:00:00.000Z",
+    },
+  });
 });
 
 describe("TicketDetailsScreen — loading and data", () => {
@@ -545,5 +571,35 @@ describe("TicketDetailsScreen — customer card", () => {
     expect(link).toHaveAttribute("href", "/customers");
     expect(screen.queryByText("Total tickets")).not.toBeInTheDocument();
     expect(screen.queryByText("Last interaction")).not.toBeInTheDocument();
+  });
+});
+
+describe("TicketDetailsScreen — note attachment picker (B-1)", () => {
+  it("stages multiple files for an internal note and allows removing a queued file", async () => {
+    renderScreen();
+    await screen.findAllByText("RX-00001");
+    // Conversation composer mounts after its async message fetch.
+    await screen.findByLabelText("Staff reply message");
+
+    const inputs = document.querySelectorAll('input[type="file"]');
+    expect(inputs.length).toBe(2); // conversation composer + note composer
+    const noteInput = inputs[1] as HTMLInputElement;
+
+    // Two sequential picks accumulate as queued staged files.
+    fireEvent.change(noteInput, {
+      target: { files: [new File([new Uint8Array(10)], "n1.png", { type: "image/png" })] },
+    });
+    fireEvent.change(noteInput, {
+      target: { files: [new File([new Uint8Array(10)], "n2.png", { type: "image/png" })] },
+    });
+
+    const stagedList = await screen.findByLabelText("Staged files");
+    expect(within(stagedList).getByText("n1.png")).toBeInTheDocument();
+    expect(within(stagedList).getByText("n2.png")).toBeInTheDocument();
+
+    // Queued removal is enabled before upload begins.
+    fireEvent.click(within(stagedList).getByRole("button", { name: "Remove n1.png" }));
+    expect(within(stagedList).queryByText("n1.png")).not.toBeInTheDocument();
+    expect(within(stagedList).getByText("n2.png")).toBeInTheDocument();
   });
 });

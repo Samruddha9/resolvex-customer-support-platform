@@ -13,6 +13,7 @@ import CreateTicketScreen from "../features/tickets/CreateTicketScreen";
 import SupportPortalScreen from "../features/customer-portal/SupportPortalScreen";
 import TicketSubmitScreen from "../features/customer-portal/TicketSubmitScreen";
 import TicketTrackingScreen from "../features/customer-portal/TicketTrackingScreen";
+import CustomerAccessScreen from "../features/customer-portal/CustomerAccessScreen";
 import CustomerManagementScreen from "../features/customers/CustomerManagementScreen";
 import TeamManagementScreen from "../features/team/TeamManagementScreen";
 import ReportsScreen from "../features/reports/ReportsScreen";
@@ -46,10 +47,12 @@ export const routes: RouteDef[] = [
   { path: "/settings/canned-responses", layout: "dashboard", component: CannedResponsesScreen, guard: "protected" },
   { path: "/settings", layout: "dashboard", component: WorkspaceSettingsScreen, guard: "protected" },
 
-  // Customer portal (public)
+  // Customer portal (public). /support/access must precede /support/:businessSlug
+  // so the literal segment is not captured as a slug.
+  { path: "/support/access", layout: "portal", component: CustomerAccessScreen },
   { path: "/support/:businessSlug", layout: "portal", component: SupportPortalScreen },
   { path: "/support/:businessSlug/submit", layout: "portal", component: TicketSubmitScreen },
-  { path: "/support/ticket/:accessToken", layout: "portal", component: TicketTrackingScreen },
+  { path: "/support/ticket/:ticketId", layout: "portal", component: TicketTrackingScreen },
 
   // Fallback
   { path: "/404", layout: "bare", component: NotFoundScreen },

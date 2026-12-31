@@ -6,7 +6,17 @@ import type {
 } from "@prisma/client";
 import { prisma } from "../../lib/prisma";
 import { nextTicketReference } from "../../lib/ticket-references";
+import { customerAccessTokenTtlMs } from "../../config/env";
+import { generateToken, hashToken } from "../../lib/tokens";
 import { AppError } from "../../middleware/error-handler";
+import { buildAccessUrl } from "../access-links/access-links.dto";
+import {
+  decodeMessageCursor,
+  encodeMessageCursor,
+  toPortalMessageDto,
+  type PortalMessageDto,
+} from "../portal/portal.dto";
+import type { PortalMessagesQuery } from "../portal/portal.schemas";
 import type {
   CreateTicketInput,
   CreateTicketNoteInput,
@@ -88,6 +98,16 @@ export interface TicketListResult {
   page: number;
   pageSize: number;
   total: number;
+}
+
+/**
+ * Staff ticket creation result. `access` carries the one-time raw access
+ * URL for the automatically issued STAFF_CREATE link — disclosed exactly
+ * once in this response and never persisted or returned again.
+ */
+export interface CreateTicketResult {
+  ticket: TicketDetailDto;
+  access: { url: string; expiresAt: Date };
 }
 
 function toCustomerSummary(
@@ -268,9 +288,9 @@ export async function createTicket(
   actorUserId: string,
   businessId: string,
   input: CreateTicketInput
-): Promise<TicketDetailDto> {
+): Promise<CreateTicketResult> {
   try {
-    const ticket = await prisma.$transaction(async (tx) => {
+    const { ticket, access } = await prisma.$transaction(async (tx) => {
       const customer = await tx.customer.findFirst({
         where: { id: input.customerId, businessId },
         select: { id: true, status: true },
@@ -320,10 +340,48 @@ export async function createTicket(
         },
       });
 
-      return created;
+      // Approved Phase 6 requirement (Business-Decisions §8.7): every
+      // staff-created ticket automatically receives a customer access link
+      // (source STAFF_CREATE). The raw token is hashed before persistence
+      // and its URL is disclosed only in this creation response.
+      const rawAccessToken = generateToken();
+      const accessToken = await tx.customerAccessToken.create({
+        data: {
+          businessId,
+          ticketId: created.id,
+          customerId: customer.id,
+          tokenHash: hashToken(rawAccessToken),
+          status: "ACTIVE",
+          expiresAt: new Date(Date.now() + customerAccessTokenTtlMs),
+          source: "STAFF_CREATE",
+          createdByUserId: actorUserId,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          businessId,
+          actorUserId,
+          action: "CUSTOMER_ACCESS_ISSUED",
+          targetType: "TICKET",
+          targetId: created.id,
+          metadata: {
+            accessLinkId: accessToken.id,
+            source: "STAFF_CREATE",
+          },
+        },
+      });
+
+      return {
+        ticket: created,
+        access: {
+          url: buildAccessUrl(rawAccessToken),
+          expiresAt: accessToken.expiresAt,
+        },
+      };
     });
 
-    return toDetailDto(ticket);
+    return { ticket: toDetailDto(ticket), access };
   } catch (err) {
     if (isUniqueViolation(err)) {
       throw new AppError(
@@ -600,5 +658,110 @@ export async function addTicketNote(
     body: note.body,
     author: toCreatorSummary(note.author),
     createdAt: note.createdAt,
+  };
+}
+
+export interface TicketMessagesResult {
+  messages: PortalMessageDto[];
+  pagination: { nextCursor: string | null; hasMore: boolean };
+}
+
+/**
+ * Creates a STAFF public reply on a ticket owned by the authenticated
+ * workspace. Sender identity comes exclusively from the staff auth context.
+ * One transaction covers the tenant-scoped ticket check, message creation,
+ * the Ticket.updatedAt bump, and the MESSAGE_CREATED audit; any failure
+ * rolls back all writes. Status, priority, and assignment are never changed.
+ */
+export async function createTicketMessage(
+  actorUserId: string,
+  businessId: string,
+  ticketId: string,
+  body: string
+): Promise<PortalMessageDto> {
+  return prisma.$transaction(async (tx) => {
+    const ticket = await tx.ticket.findFirst({
+      where: { id: ticketId, businessId },
+      select: { id: true },
+    });
+    if (!ticket) throw ticketNotFound();
+
+    const message = await tx.message.create({
+      data: {
+        ticketId,
+        senderType: "STAFF",
+        userId: actorUserId,
+        customerId: null,
+        body,
+      },
+    });
+
+    await tx.ticket.update({
+      where: { id: ticketId },
+      data: { updatedAt: new Date() },
+    });
+
+    await tx.auditLog.create({
+      data: {
+        businessId,
+        actorUserId,
+        actorCustomerId: null,
+        action: "MESSAGE_CREATED",
+        targetType: "TICKET",
+        targetId: ticketId,
+        metadata: { messageId: message.id, senderType: "STAFF" },
+      },
+    });
+
+    return toPortalMessageDto(message);
+  });
+}
+
+/**
+ * Returns one oldest-first page of public Message records for a ticket in
+ * the authenticated workspace. InternalNote records are a separate model and
+ * cannot appear. Keyset pagination on (createdAt, id) matches the portal
+ * contract; the query is always pinned to the tenant-verified ticketId.
+ */
+export async function getTicketMessages(
+  businessId: string,
+  ticketId: string,
+  query: PortalMessagesQuery
+): Promise<TicketMessagesResult> {
+  const ticket = await prisma.ticket.findFirst({
+    where: { id: ticketId, businessId },
+    select: { id: true },
+  });
+  if (!ticket) throw ticketNotFound();
+
+  const cursor = query.cursor ? decodeMessageCursor(query.cursor) : null;
+
+  const rows = await prisma.message.findMany({
+    where: {
+      ticketId,
+      ...(cursor
+        ? {
+            OR: [
+              { createdAt: { gt: cursor.createdAt } },
+              { createdAt: cursor.createdAt, id: { gt: cursor.id } },
+            ],
+          }
+        : {}),
+    },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    take: query.limit + 1,
+    select: { id: true, body: true, senderType: true, createdAt: true },
+  });
+
+  const hasMore = rows.length > query.limit;
+  const page = rows.slice(0, query.limit);
+  const last = page[page.length - 1];
+
+  return {
+    messages: page.map(toPortalMessageDto),
+    pagination: {
+      nextCursor: hasMore && last ? encodeMessageCursor(last) : null,
+      hasMore,
+    },
   };
 }

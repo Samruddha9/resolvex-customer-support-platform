@@ -1,5 +1,10 @@
 import { apiFetch } from "./api";
 import type {
+  MessageCreatedResponse,
+  MessageListQuery,
+  MessageListResponse,
+} from "../types/message";
+import type {
   CustomerTicketListQuery,
   TicketAssignmentInput,
   TicketCreateInput,
@@ -109,6 +114,35 @@ export const ticketsService = {
     return apiFetch<TicketNoteResponse>(
       `/tickets/${encodeURIComponent(ticketId)}/notes`,
       { method: "POST", body: input }
+    );
+  },
+
+  /**
+   * Staff conversation read (Phase 6C) — public Message records only,
+   * oldest-first keyset pages. InternalNotes are a separate model and are
+   * never returned here.
+   */
+  listTicketMessages(
+    ticketId: string,
+    query: MessageListQuery = {}
+  ): Promise<MessageListResponse> {
+    const params = new URLSearchParams();
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    if (query.cursor) params.set("cursor", query.cursor);
+    const qs = params.toString();
+    return apiFetch<MessageListResponse>(
+      `/tickets/${encodeURIComponent(ticketId)}/messages${qs ? `?${qs}` : ""}`
+    );
+  },
+
+  /** Staff public reply (Phase 6C) — sender identity is session-derived. */
+  createTicketMessage(
+    ticketId: string,
+    input: { body: string }
+  ): Promise<MessageCreatedResponse> {
+    return apiFetch<MessageCreatedResponse>(
+      `/tickets/${encodeURIComponent(ticketId)}/messages`,
+      { body: input }
     );
   },
 

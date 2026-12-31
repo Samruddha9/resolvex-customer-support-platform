@@ -109,7 +109,13 @@ function renderScreen() {
 }
 
 function statCard(label: string): HTMLElement {
-  const el = screen.getByText(label);
+  // Stat labels can collide with ticket-status badges (e.g. "Open").
+  // Disambiguate structurally: a stat card's label element has a sibling
+  // <p> value inside the same card container; badge text does not.
+  const el = screen
+    .getAllByText(label)
+    .find((n) => n.parentElement?.querySelector(":scope > p") != null);
+  if (!el) throw new Error(`stat card not found for ${label}`);
   const card = el.parentElement;
   if (!card) throw new Error(`stat card not found for ${label}`);
   return card as HTMLElement;

@@ -14,6 +14,8 @@ export class ApiError extends Error {
 interface ApiFetchOptions {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
+  /** Extra request headers (e.g. Idempotency-Key); merged after defaults. */
+  headers?: Record<string, string>;
 }
 
 /**
@@ -26,10 +28,12 @@ export async function apiFetch<T = unknown>(
   options: ApiFetchOptions = {}
 ): Promise<T> {
   const hasBody = options.body !== undefined;
+  const headers: Record<string, string> = { ...options.headers };
+  if (hasBody) headers["Content-Type"] = "application/json";
   const res = await fetch(`${API_BASE_URL}${path}`, {
     method: options.method ?? (hasBody ? "POST" : "GET"),
     credentials: "include",
-    headers: hasBody ? { "Content-Type": "application/json" } : undefined,
+    headers: Object.keys(headers).length > 0 ? headers : undefined,
     body: hasBody ? JSON.stringify(options.body) : undefined,
   });
 

@@ -24,6 +24,31 @@ export async function cleanupTrackedRecords(): Promise<void> {
   userIds.clear();
   businessIds.clear();
 
+  // Phase 6B dependents first: Message.customerId/userId and
+  // PublicSubmissionIdempotency.businessId are RESTRICT, so remove them
+  // explicitly instead of relying on cascade ordering.
+  if (businessIdList.length > 0) {
+    await prisma.publicSubmissionIdempotency.deleteMany({
+      where: { businessId: { in: businessIdList } },
+    });
+    // Phase 6D.2: delete Attachments explicitly before Business deletion.
+    // Attachment→Customer(uploadedByCustomerId) is RESTRICT and Attachment→User
+    // (uploadedByUserId) is RESTRICT; removing attachment rows first avoids
+    // RESTRICT ordering hazards during the Business cascade. The AFTER DELETE
+    // trigger enqueues durable AttachmentCleanupRecord rows (permanent by
+    // design — no Business FK); registry/attempt/idempotency/reservation/usage
+    // rows likewise have no Business FK and intentionally survive.
+    await prisma.attachment.deleteMany({
+      where: { businessId: { in: businessIdList } },
+    });
+    await prisma.message.deleteMany({
+      where: { ticket: { businessId: { in: businessIdList } } },
+    });
+  }
+  if (userIdList.length > 0) {
+    await prisma.message.deleteMany({ where: { userId: { in: userIdList } } });
+  }
+
   // Businesses first: cascades their Membership rows.
   if (businessIdList.length > 0) {
     await prisma.business.deleteMany({ where: { id: { in: businessIdList } } });

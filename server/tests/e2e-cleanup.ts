@@ -71,7 +71,29 @@ async function main(): Promise<void> {
     }
   }
 
-  // 3. Delete by exact IDs only.
+  // 3. Delete Phase 6C+ rows that RESTRICT business/user deletion first:
+  //    Message.customerId/userId are Restrict FKs and Message has no
+  //    businessId, so resolve e2e ticket IDs and delete messages by ticket.
+  //    PublicSubmissionIdempotency.businessId is also Restrict.
+  if (safeBusinessIds.length > 0) {
+    const e2eTickets = await prisma.ticket.findMany({
+      where: { businessId: { in: safeBusinessIds } },
+      select: { id: true },
+    });
+    const ticketIds = e2eTickets.map((t) => t.id);
+    if (ticketIds.length > 0) {
+      const res = await prisma.message.deleteMany({
+        where: { ticketId: { in: ticketIds } },
+      });
+      console.log(`[e2e-cleanup] Deleted ${res.count} e2e message(s) by exact ticket IDs`);
+    }
+    const idem = await prisma.publicSubmissionIdempotency.deleteMany({
+      where: { businessId: { in: safeBusinessIds } },
+    });
+    console.log(`[e2e-cleanup] Deleted ${idem.count} e2e idempotency record(s)`);
+  }
+
+  // 4. Delete by exact IDs only.
   if (safeBusinessIds.length > 0) {
     const res = await prisma.business.deleteMany({
       where: { id: { in: safeBusinessIds } },
@@ -85,7 +107,7 @@ async function main(): Promise<void> {
     console.log(`[e2e-cleanup] Deleted ${res.count} e2e user(s) by exact ID`);
   }
 
-  // 4. Verify nothing remains.
+  // 5. Verify nothing remains.
   const remainingUsers = await prisma.user.count({ where: { id: { in: userIds } } });
   const remainingBusinesses = await prisma.business.count({
     where: { id: { in: safeBusinessIds } },
