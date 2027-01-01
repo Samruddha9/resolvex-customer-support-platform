@@ -9,6 +9,7 @@ import { customersRouter } from "./modules/customers/customers.routes";
 import { ticketsRouter } from "./modules/tickets/tickets.routes";
 import { portalRouter } from "./modules/portal/portal.routes";
 import { publicRouter } from "./modules/public/public.routes";
+import { notificationsRouter } from "./modules/notifications/notifications.routes";
 import { originCheck } from "./middleware/origin-check";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler";
 
@@ -27,6 +28,7 @@ export function createApp() {
   app.use("/api/v1/tickets", ticketsRouter);
   app.use("/api/v1/portal", portalRouter);
   app.use("/api/v1/public", publicRouter);
+  app.use("/api/v1/notifications", notificationsRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { customerSessionTtlMs } from "../../config/env";
 import { prisma } from "../../lib/prisma";
+import { appendTicketOutboxEvent } from "../../lib/outbox";
 import { generateToken, hashToken } from "../../lib/tokens";
 import { AppError } from "../../middleware/error-handler";
 import { revokeCustomerSessionByTokenHash } from "../customer-auth/customer-auth.service";
@@ -254,6 +255,14 @@ export async function createCustomerMessage(
         targetId: ticketId,
         metadata: { messageId: message.id, senderType: "CUSTOMER" },
       },
+    });
+
+    // Phase 7A S2a (7A-12/7A-39): durable outbox event in the same tx.
+    await appendTicketOutboxEvent(tx, {
+      businessId,
+      ticketId,
+      type: "CUSTOMER_MESSAGE_CREATED",
+      payload: { customerId, messageId: message.id },
     });
 
     return toPortalMessageDto(message);

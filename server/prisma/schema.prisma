@@ -176,45 +176,168 @@ enum WorkerHeartbeatStatus {
   STOPPED
 }
 
+// ===== Phase 7A — Notifications, Email & Realtime schema foundation =====
+// See Phase-7A Technical Contract v0.3 and Owner Decision Register v1.0.
+// Email kind essential/non-essential classification is code-level
+// (no EssentialEmailKind enum — B1 correction).
+
+enum BusinessLifecycleState {
+  ACTIVE
+  DELETING
+  DELETED
+}
+
+enum OutboxStatus {
+  PENDING
+  PROCESSING
+  DONE
+  SUPPRESSED
+  FAILED
+}
+
+enum NotificationType {
+  TICKET_CREATED
+  CUSTOMER_REPLY
+  TICKET_ASSIGNED
+  TICKET_STATUS_CHANGED
+}
+
+enum OutboxEventType {
+  TICKET_CREATED
+  CUSTOMER_MESSAGE_CREATED
+  TICKET_ASSIGNMENT_CHANGED
+  TICKET_STATUS_CHANGED
+}
+
+enum EmailKind {
+  PASSWORD_RESET
+  TEAM_INVITATION
+  STAFF_EMAIL_VERIFICATION
+  CUSTOMER_EMAIL_VERIFICATION
+  CUSTOMER_ACCESS_LINK
+  CUSTOMER_TICKET_CONFIRMATION
+  CUSTOMER_STAFF_REPLY
+  CUSTOMER_TICKET_RESOLVED
+  CUSTOMER_TICKET_REOPENED
+  STAFF_TICKET_CREATED
+  STAFF_CUSTOMER_REPLY
+  STAFF_ASSIGNMENT
+  STAFF_STATUS_CHANGE
+}
+
+enum EmailDeliveryStatus {
+  QUEUED
+  SENDING
+  SENT
+  FAILED_PERMANENT
+  SUPPRESSED
+}
+
+enum EmailAttemptOutcome {
+  SENT
+  RETRYABLE
+  PERMANENT
+  THROTTLED
+}
+
+enum SuppressionScope {
+  NON_ESSENTIAL
+}
+
+enum SuppressionReason {
+  BOUNCE
+  COMPLAINT
+}
+
+enum WebhookEventStatus {
+  RECEIVED
+  PROCESSED
+  FAILED
+  IGNORED
+}
+
+enum SocketTicketKind {
+  STAFF
+  CUSTOMER
+}
+
+enum DeletionRequestState {
+  SCHEDULED
+  CANCELLED
+  EXECUTING
+  COMPLETED
+  FAILED
+}
+
+enum DeletionJobState {
+  AWAITING_TOMBSTONE
+  TOMBSTONE_WRITTEN
+  FINALIZING
+  PURGING
+  VERIFIED
+  FAILED
+}
+
+enum PlatformAdminRole {
+  OPERATOR
+  ADMIN
+}
+
 model Business {
-  id                     String                @id @default(cuid())
-  name                   String
-  slug                   String                @unique
-  supportEmail           String?
-  isActive               Boolean               @default(true)
-  attachmentQuotaBytes   BigInt?
-  createdAt            DateTime              @default(now())
-  memberships          Membership[]
-  invitations          Invitation[]
-  auditLogs            AuditLog[]
-  customers            Customer[]
-  tickets              Ticket[]
-  internalNotes        InternalNote[]
-  ticketSequence       TicketSequence?
-  customerAccessTokens        CustomerAccessToken[]
-  customerSessions            CustomerSession[]
+  id                            String                           @id @default(cuid())
+  name                          String
+  slug                          String                           @unique
+  supportEmail                  String?
+  isActive                      Boolean                          @default(true)
+  attachmentQuotaBytes          BigInt?
+  lifecycleState                BusinessLifecycleState           @default(ACTIVE)
+  deletedAt                     DateTime?
+  deletedByOperatorId           String?
+  deletionTombstoneId           String?
+  createdAt                     DateTime                         @default(now())
+  memberships                   Membership[]
+  invitations                   Invitation[]
+  auditLogs                     AuditLog[]
+  customers                     Customer[]
+  tickets                       Ticket[]
+  internalNotes                 InternalNote[]
+  ticketSequence                TicketSequence?
+  customerAccessTokens          CustomerAccessToken[]
+  customerSessions              CustomerSession[]
   publicSubmissionIdempotencies PublicSubmissionIdempotency[]
-  attachments                 Attachment[]
+  attachments                   Attachment[]
+  notifications                 Notification[]
+  outboxEvents                  NotificationOutboxEvent[]
+  emailDeliveries               EmailDelivery[]
+  webhookEvents                 EmailWebhookEvent[]
+  customerVerificationTokens    CustomerEmailVerificationToken[]
+  deletionRequests              BusinessDeletionRequest[]
+  deletionJob                   BusinessDeletionJob?
 }
 
 model User {
-  id                  String                @id @default(cuid())
-  email               String                @unique
-  name                String
-  passwordHash        String
-  status              UserStatus            @default(ACTIVE)
-  createdAt           DateTime              @default(now())
-  memberships         Membership[]
-  sessions            Session[]
-  resetTokens         PasswordResetToken[]
-  auditLogs           AuditLog[]
-  createdTickets      Ticket[]              @relation("TicketCreator")
-  authoredNotes       InternalNote[]        @relation("InternalNoteAuthor")
-  createdAccessTokens CustomerAccessToken[] @relation("AccessTokenCreator")
-  revokedAccessTokens CustomerAccessToken[] @relation("AccessTokenRevoker")
-  messages            Message[]
-  uploadedAttachments Attachment[]          @relation("AttachmentUploader")
-  deletedAttachments  Attachment[]          @relation("AttachmentDeleter")
+  id                      String                        @id @default(cuid())
+  email                   String                        @unique
+  name                    String
+  passwordHash            String
+  status                  UserStatus                    @default(ACTIVE)
+  createdAt               DateTime                      @default(now())
+  emailVerifiedEmail      String?
+  emailVerifiedAt         DateTime?
+  memberships             Membership[]
+  sessions                Session[]
+  resetTokens             PasswordResetToken[]
+  auditLogs               AuditLog[]
+  createdTickets          Ticket[]                      @relation("TicketCreator")
+  authoredNotes           InternalNote[]                @relation("InternalNoteAuthor")
+  createdAccessTokens     CustomerAccessToken[]         @relation("AccessTokenCreator")
+  revokedAccessTokens     CustomerAccessToken[]         @relation("AccessTokenRevoker")
+  messages                Message[]
+  uploadedAttachments     Attachment[]                  @relation("AttachmentUploader")
+  deletedAttachments      Attachment[]                  @relation("AttachmentDeleter")
+  notifications           Notification[]
+  staffVerificationTokens StaffEmailVerificationToken[]
+  platformAdmin           PlatformAdmin?
 }
 
 model Membership {
@@ -250,24 +373,27 @@ model Invitation {
 }
 
 model Customer {
-  id               String                @id @default(cuid())
-  business         Business              @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  businessId       String
-  name             String
-  email            String?
-  phone            String?
-  company          String?
-  notes            String?
-  status           CustomerStatus        @default(ACTIVE)
-  archivedAt       DateTime?
-  createdAt        DateTime              @default(now())
-  updatedAt        DateTime              @updatedAt
-  tickets          Ticket[]
-  accessTokens     CustomerAccessToken[]
-  customerSessions CustomerSession[]
-  messages         Message[]
-  auditLogs        AuditLog[]            @relation("AuditActorCustomer")
-  uploadedAttachments Attachment[]        @relation("AttachmentCustomerUploader")
+  id                      String                           @id @default(cuid())
+  business                Business                         @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  businessId              String
+  name                    String
+  email                   String?
+  phone                   String?
+  company                 String?
+  notes                   String?
+  status                  CustomerStatus                   @default(ACTIVE)
+  archivedAt              DateTime?
+  createdAt               DateTime                         @default(now())
+  updatedAt               DateTime                         @updatedAt
+  emailVerifiedEmail      String?
+  emailVerifiedAt         DateTime?
+  tickets                 Ticket[]
+  accessTokens            CustomerAccessToken[]
+  customerSessions        CustomerSession[]
+  messages                Message[]
+  auditLogs               AuditLog[]                       @relation("AuditActorCustomer")
+  uploadedAttachments     Attachment[]                     @relation("AttachmentCustomerUploader")
+  emailVerificationTokens CustomerEmailVerificationToken[]
 
   @@unique([businessId, email])
   @@unique([businessId, id])
@@ -295,34 +421,38 @@ model AuditLog {
 }
 
 model Ticket {
-  id               String                @id @default(cuid())
-  business         Business              @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  businessId       String
+  id                            String                        @id @default(cuid())
+  business                      Business                      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  businessId                    String
   // Prisma expresses this as NoAction. The database constraint is
   // DEFERRABLE INITIALLY DEFERRED (see 20261226151606_ticket_customer_fk_deferrable migration):
   // the check runs at COMMIT, so Business-level cascades cannot fail due
   // to trigger ordering, while a standalone customer delete with tickets
   // is still rejected.
-  customer         Customer              @relation(fields: [customerId], references: [id], onDelete: NoAction)
-  customerId       String
-  reference        String
-  subject          String
-  description      String
-  category         TicketCategory?
-  status           TicketStatus          @default(OPEN)
-  priority         TicketPriority        @default(MEDIUM)
-  assignee         Membership?           @relation("TicketAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
-  assigneeId       String?
-  createdBy        User?                 @relation("TicketCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
-  createdByUserId  String?
-  createdAt        DateTime              @default(now())
-  updatedAt        DateTime              @updatedAt
-  internalNotes              InternalNote[]
-  accessTokens               CustomerAccessToken[]
-  customerSessions           CustomerSession[]
-  messages                   Message[]
+  customer                      Customer                      @relation(fields: [customerId], references: [id], onDelete: NoAction)
+  customerId                    String
+  reference                     String
+  subject                       String
+  description                   String
+  category                      TicketCategory?
+  status                        TicketStatus                  @default(OPEN)
+  priority                      TicketPriority                @default(MEDIUM)
+  assignee                      Membership?                   @relation("TicketAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  assigneeId                    String?
+  createdBy                     User?                         @relation("TicketCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  createdByUserId               String?
+  createdAt                     DateTime                      @default(now())
+  updatedAt                     DateTime                      @updatedAt
+  internalNotes                 InternalNote[]
+  accessTokens                  CustomerAccessToken[]
+  customerSessions              CustomerSession[]
+  messages                      Message[]
   publicSubmissionIdempotencies PublicSubmissionIdempotency[]
-  attachments                Attachment[]          @relation("AttachmentTicket")
+  attachments                   Attachment[]                  @relation("AttachmentTicket")
+  outboxSequence                TicketOutboxSequence?
+  outboxEvents                  NotificationOutboxEvent[]
+  notifications                 Notification[]
+  emailDeliveries               EmailDelivery[]
 
   @@unique([businessId, reference])
   @@unique([businessId, id])
@@ -334,15 +464,15 @@ model Ticket {
 }
 
 model InternalNote {
-  id           String   @id @default(cuid())
-  business     Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  id           String       @id @default(cuid())
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
   businessId   String
-  ticket       Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  ticket       Ticket       @relation(fields: [ticketId], references: [id], onDelete: Cascade)
   ticketId     String
-  author       User?    @relation("InternalNoteAuthor", fields: [authorUserId], references: [id], onDelete: SetNull)
+  author       User?        @relation("InternalNoteAuthor", fields: [authorUserId], references: [id], onDelete: SetNull)
   authorUserId String?
   body         String
-  createdAt    DateTime @default(now())
+  createdAt    DateTime     @default(now())
   attachments  Attachment[] @relation("AttachmentInternalNote")
 
   @@unique([businessId, ticketId, id])
@@ -351,17 +481,17 @@ model InternalNote {
 }
 
 model Message {
-  id         String            @id @default(cuid())
-  ticket     Ticket            @relation(fields: [ticketId], references: [id], onDelete: Cascade)
-  ticketId   String
-  senderType MessageSenderType
-  customer   Customer?         @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  customerId String?
-  user       User?             @relation(fields: [userId], references: [id], onDelete: Restrict)
-  userId     String?
-  body       String
-  createdAt  DateTime          @default(now())
-  attachments Attachment[]     @relation("AttachmentMessage")
+  id          String            @id @default(cuid())
+  ticket      Ticket            @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  ticketId    String
+  senderType  MessageSenderType
+  customer    Customer?         @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  customerId  String?
+  user        User?             @relation(fields: [userId], references: [id], onDelete: Restrict)
+  userId      String?
+  body        String
+  createdAt   DateTime          @default(now())
+  attachments Attachment[]      @relation("AttachmentMessage")
 
   @@unique([ticketId, id])
   @@index([ticketId, createdAt, id])
@@ -440,13 +570,14 @@ model TicketSequence {
 }
 
 model Session {
-  id        String    @id @default(cuid())
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  userId    String
-  tokenHash String    @unique
-  expiresAt DateTime
-  revokedAt DateTime?
-  createdAt DateTime  @default(now())
+  id                String    @id @default(cuid())
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId            String
+  tokenHash         String    @unique
+  expiresAt         DateTime
+  revokedAt         DateTime?
+  reauthenticatedAt DateTime?
+  createdAt         DateTime  @default(now())
 
   @@index([userId])
 }
@@ -474,9 +605,9 @@ model StorageObjectKey {
   boundAttachmentId String?
   createdAt         DateTime @default(now())
 
-  attempt        AttachmentUploadAttempt    @relation(fields: [businessId, attemptId], references: [businessId, id], onDelete: NoAction)
-  attachments    Attachment[]               @relation("AttachmentKey")
-  cleanupRecords AttachmentCleanupRecord[]  @relation("CleanupKeyRef")
+  attempt        AttachmentUploadAttempt   @relation(fields: [businessId, attemptId], references: [businessId, id], onDelete: NoAction)
+  attachments    Attachment[]              @relation("AttachmentKey")
+  cleanupRecords AttachmentCleanupRecord[] @relation("CleanupKeyRef")
 
   @@unique([businessId, key])
   @@unique([businessId, key, attemptId])
@@ -484,7 +615,7 @@ model StorageObjectKey {
 }
 
 model AttachmentUploadIdempotency {
-  id              String                @id @default(cuid())
+  id              String                    @id @default(cuid())
   businessId      String
   actorKey        String
   actorUserId     String?
@@ -492,11 +623,11 @@ model AttachmentUploadIdempotency {
   parentType      AttachmentParentType
   parentId        String
   keyHash         String
-  status          AttachmentUploadStatus @default(PROCESSING)
+  status          AttachmentUploadStatus    @default(PROCESSING)
   responseBody    Json?
   expiresAt       DateTime
-  createdAt       DateTime              @default(now())
-  updatedAt       DateTime              @updatedAt
+  createdAt       DateTime                  @default(now())
+  updatedAt       DateTime                  @updatedAt
   attempts        AttachmentUploadAttempt[]
 
   @@unique([businessId, id])
@@ -505,19 +636,19 @@ model AttachmentUploadIdempotency {
 }
 
 model AttachmentUploadAttempt {
-  id               String                      @id @default(cuid())
-  idempotency      AttachmentUploadIdempotency @relation(fields: [businessId, idempotencyKeyId], references: [businessId, id], onDelete: NoAction)
+  id               String                         @id @default(cuid())
+  idempotency      AttachmentUploadIdempotency    @relation(fields: [businessId, idempotencyKeyId], references: [businessId, id], onDelete: NoAction)
   idempotencyKeyId String
   businessId       String
   attemptNo        Int
-  status           AttachmentAttemptStatus     @default(PROCESSING)
+  status           AttachmentAttemptStatus        @default(PROCESSING)
   requestHash      String
   responseBody     Json?
   leaseToken       String?
   leaseExpiresAt   DateTime?
-  createdAt        DateTime                    @default(now())
-  updatedAt        DateTime                    @updatedAt
-  attachments      Attachment[]                @relation("AttachmentAttempt")
+  createdAt        DateTime                       @default(now())
+  updatedAt        DateTime                       @updatedAt
+  attachments      Attachment[]                   @relation("AttachmentAttempt")
   reservations     AttachmentStorageReservation[]
   storageKeys      StorageObjectKey[]
 
@@ -580,40 +711,40 @@ model AttachmentCleanupRecord {
 }
 
 model Attachment {
-  id                      String                   @id @default(cuid())
-  business                Business                 @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  id                      String                  @id @default(cuid())
+  business                Business                @relation(fields: [businessId], references: [id], onDelete: Cascade)
   businessId              String
-  ticket                  Ticket                   @relation("AttachmentTicket", fields: [businessId, ticketId], references: [businessId, id], onDelete: Cascade)
+  ticket                  Ticket                  @relation("AttachmentTicket", fields: [businessId, ticketId], references: [businessId, id], onDelete: Cascade)
   ticketId                String
-  message                 Message?                 @relation("AttachmentMessage", fields: [ticketId, messageId], references: [ticketId, id], onDelete: Cascade)
+  message                 Message?                @relation("AttachmentMessage", fields: [ticketId, messageId], references: [ticketId, id], onDelete: Cascade)
   messageId               String?
-  internalNote            InternalNote?            @relation("AttachmentInternalNote", fields: [businessId, ticketId, internalNoteId], references: [businessId, ticketId, id], onDelete: Cascade)
+  internalNote            InternalNote?           @relation("AttachmentInternalNote", fields: [businessId, ticketId, internalNoteId], references: [businessId, ticketId, id], onDelete: Cascade)
   internalNoteId          String?
   filename                String
   mimeType                String
   sizeBytes               Int
-  storageObject           StorageObjectKey         @relation("AttachmentKey", fields: [businessId, storageKey], references: [businessId, key], onDelete: Restrict)
-  storageKey              String                   @unique
-  storageProvider         String                   @default("local")
-  scanStatus              AttachmentScanStatus     @default(PENDING)
-  storageStatus           AttachmentStorageStatus  @default(QUARANTINED)
-  scanAttempts            Int                      @default(0)
+  storageObject           StorageObjectKey        @relation("AttachmentKey", fields: [businessId, storageKey], references: [businessId, key], onDelete: Restrict)
+  storageKey              String                  @unique
+  storageProvider         String                  @default("local")
+  scanStatus              AttachmentScanStatus    @default(PENDING)
+  storageStatus           AttachmentStorageStatus @default(QUARANTINED)
+  scanAttempts            Int                     @default(0)
   scanErrorClass          String?
   scanLeaseToken          String?
   scanLeaseExpiresAt      DateTime?
   scanStartedAt           DateTime?
   lastScannedAt           DateTime?
-  uploadAttempt           AttachmentUploadAttempt  @relation("AttachmentAttempt", fields: [businessId, uploadAttemptId], references: [businessId, id], onDelete: NoAction)
+  uploadAttempt           AttachmentUploadAttempt @relation("AttachmentAttempt", fields: [businessId, uploadAttemptId], references: [businessId, id], onDelete: NoAction)
   uploadAttemptId         String
-  uploadedByUser          User?                    @relation("AttachmentUploader", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
+  uploadedByUser          User?                   @relation("AttachmentUploader", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
   uploadedByUserId        String?
-  uploadedByCustomer      Customer?                @relation("AttachmentCustomerUploader", fields: [businessId, uploadedByCustomerId], references: [businessId, id], onDelete: Restrict)
+  uploadedByCustomer      Customer?               @relation("AttachmentCustomerUploader", fields: [businessId, uploadedByCustomerId], references: [businessId, id], onDelete: Restrict)
   uploadedByCustomerId    String?
   deletedAt               DateTime?
-  deleteRequestedByUser   User?                    @relation("AttachmentDeleter", fields: [deleteRequestedByUserId], references: [id], onDelete: SetNull)
+  deleteRequestedByUser   User?                   @relation("AttachmentDeleter", fields: [deleteRequestedByUserId], references: [id], onDelete: SetNull)
   deleteRequestedByUserId String?
-  createdAt               DateTime                 @default(now())
-  updatedAt               DateTime                 @updatedAt
+  createdAt               DateTime                @default(now())
+  updatedAt               DateTime                @updatedAt
 
   @@index([businessId, createdAt])
   @@index([ticketId, createdAt])
@@ -635,4 +766,290 @@ model WorkerHeartbeat {
 
   @@index([lastBeatAt])
   @@index([businessId])
+}
+
+// ===== Phase 7A models =====
+
+model TicketOutboxSequence {
+  ticket   Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  ticketId String @id
+  lastSeq  Int    @default(0)
+}
+
+model Notification {
+  id         String                  @id @default(cuid())
+  business   Business                @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  businessId String
+  recipient  User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId     String
+  ticket     Ticket                  @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  ticketId   String
+  type       NotificationType
+  event      NotificationOutboxEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  eventId    String
+  metadata   Json?
+  readAt     DateTime?
+  createdAt  DateTime                @default(now())
+
+  @@unique([eventId, userId])
+  @@index([businessId, userId, readAt, createdAt, id])
+  @@index([businessId, createdAt])
+  @@index([ticketId])
+  @@index([createdAt])
+}
+
+model NotificationOutboxEvent {
+  id            String          @id @default(cuid())
+  business      Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  businessId    String
+  ticket        Ticket          @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  ticketId      String
+  type          OutboxEventType
+  seq           Int
+  payload       Json
+  status        OutboxStatus    @default(PENDING)
+  attempts      Int             @default(0)
+  maxAttempts   Int             @default(10)
+  nextAttemptAt DateTime?
+  claimedBy     String?
+  leaseUntil    DateTime?
+  fencingToken  BigInt          @default(0)
+  createdAt     DateTime        @default(now())
+  processedAt   DateTime?
+
+  notifications Notification[]
+
+  @@unique([ticketId, seq])
+  @@index([status, nextAttemptAt, createdAt])
+  @@index([ticketId, status, seq])
+  @@index([businessId, createdAt])
+  @@index([createdAt])
+}
+
+model EmailDelivery {
+  id                  String              @id @default(cuid())
+  idempotencyKey      String              @unique
+  kind                EmailKind
+  status              EmailDeliveryStatus @default(QUEUED)
+  provider            String              @default("resend")
+  business            Business?           @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  businessId          String?
+  ticket              Ticket?             @relation(fields: [ticketId], references: [id], onDelete: SetNull)
+  ticketId            String?
+  recipientEmail      String
+  recipientUserId     String?
+  recipientCustomerId String?
+  notificationId      String?
+  templateId          String
+  templateVersion     String
+  templateData        Json?
+  orderingKey         String?
+  attempts            Int                 @default(0)
+  maxAttempts         Int                 @default(5)
+  nextAttemptAt       DateTime            @default(now())
+  lastAttemptAt       DateTime?
+  claimedBy           String?
+  leaseUntil          DateTime?
+  fencingToken        BigInt              @default(0)
+  providerMessageId   String?
+  lastErrorClass      String?
+  lastErrorSafe       String?
+  legalHold           Boolean             @default(false)
+  anonymizedAt        DateTime?
+  sentAt              DateTime?
+  terminalAt          DateTime?
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+
+  deliveryAttempts EmailDeliveryAttempt[]
+  secret           EmailDeliverySecret?
+  webhookEvents    EmailWebhookEvent[]
+
+  @@index([status, nextAttemptAt])
+  @@index([orderingKey, status, createdAt])
+  @@index([businessId, createdAt])
+  @@index([createdAt])
+}
+
+model EmailDeliveryAttempt {
+  id                 String              @id @default(cuid())
+  delivery           EmailDelivery       @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  deliveryId         String
+  attemptNo          Int
+  outcome            EmailAttemptOutcome
+  providerStatusCode Int?
+  providerMessageId  String?
+  errorClass         String?
+  errorSafe          String?
+  startedAt          DateTime            @default(now())
+  finishedAt         DateTime?
+  createdAt          DateTime            @default(now())
+
+  @@unique([deliveryId, attemptNo])
+  @@index([createdAt])
+}
+
+model EmailDeliverySecret {
+  id         String        @id @default(cuid())
+  delivery   EmailDelivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  deliveryId String        @unique
+  ciphertext String
+  nonce      String
+  keyVersion String
+  createdAt  DateTime      @default(now())
+}
+
+model EmailSuppression {
+  id            String             @id @default(cuid())
+  emailHash     String             @unique
+  scope         SuppressionScope   @default(NON_ESSENTIAL)
+  reason        SuppressionReason
+  sourceEvent   EmailWebhookEvent? @relation(fields: [sourceEventId], references: [id], onDelete: SetNull)
+  sourceEventId String?
+  createdAt     DateTime           @default(now())
+  liftedAt      DateTime?
+
+  @@index([createdAt])
+}
+
+model EmailWebhookEvent {
+  id                String             @id @default(cuid())
+  provider          String             @default("resend")
+  providerEventId   String             @unique
+  eventType         String
+  delivery          EmailDelivery?     @relation(fields: [deliveryId], references: [id], onDelete: SetNull)
+  deliveryId        String?
+  business          Business?          @relation(fields: [businessId], references: [id], onDelete: SetNull)
+  businessId        String?
+  emailHash         String?
+  providerMessageId String?
+  status            WebhookEventStatus @default(RECEIVED)
+  attempts          Int                @default(0)
+  maxAttempts       Int                @default(10)
+  nextAttemptAt     DateTime?
+  claimedBy         String?
+  leaseUntil        DateTime?
+  fencingToken      BigInt             @default(0)
+  lastErrorSafe     String?
+  receivedAt        DateTime           @default(now())
+  processedAt       DateTime?
+  createdAt         DateTime           @default(now())
+
+  suppressionRecords EmailSuppression[]
+
+  @@index([status, nextAttemptAt])
+  @@index([deliveryId])
+  @@index([businessId])
+  @@index([createdAt])
+}
+
+model CustomerEmailVerificationToken {
+  id            String    @id @default(cuid())
+  customer      Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  customerId    String
+  business      Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  businessId    String
+  targetEmail   String
+  tokenHash     String    @unique
+  expiresAt     DateTime
+  usedAt        DateTime?
+  invalidatedAt DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([customerId, businessId])
+  @@index([targetEmail])
+  @@index([expiresAt])
+}
+
+model StaffEmailVerificationToken {
+  id            String    @id @default(cuid())
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId        String
+  targetEmail   String
+  tokenHash     String    @unique
+  expiresAt     DateTime
+  usedAt        DateTime?
+  invalidatedAt DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([userId])
+  @@index([targetEmail])
+  @@index([expiresAt])
+}
+
+model SocketConnectionTicket {
+  id                 String           @id @default(cuid())
+  kind               SocketTicketKind
+  tokenHash          String           @unique
+  userId             String?
+  businessId         String?
+  sessionId          String?
+  membershipId       String?
+  customerSessionId  String?
+  ticketId           String?
+  customerBusinessId String?
+  expiresAt          DateTime
+  consumedAt         DateTime?
+  ipHash             String?
+  createdAt          DateTime         @default(now())
+
+  @@index([expiresAt])
+  @@index([userId])
+  @@index([businessId])
+  @@index([customerSessionId])
+  @@index([customerBusinessId])
+}
+
+model BusinessDeletionRequest {
+  id                    String               @id @default(cuid())
+  business              Business             @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  businessId            String
+  state                 DeletionRequestState @default(SCHEDULED)
+  effectiveAt           DateTime
+  confirmSlug           String
+  confirmName           String
+  idempotencyKey        String               @unique
+  requestedByOperatorId String
+  cancelReason          String?
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
+  cancelledAt           DateTime?
+  executedAt            DateTime?
+
+  @@index([businessId, state])
+  @@index([state, effectiveAt])
+}
+
+model BusinessDeletionJob {
+  businessId    String           @id
+  business      Business         @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  tombstoneId   String?
+  state         DeletionJobState @default(AWAITING_TOMBSTONE)
+  purgeCursor   String?
+  attempts      Int              @default(0)
+  nextAttemptAt DateTime?
+  claimedBy     String?
+  leaseUntil    DateTime?
+  fencingToken  BigInt           @default(0)
+  lastErrorSafe String?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  verifiedAt    DateTime?
+
+  @@index([state, updatedAt])
+  @@index([state, nextAttemptAt])
+}
+
+model TombstoneSyncCursor {
+  id        Int      @id @default(1)
+  lastSeq   BigInt   @default(0)
+  updatedAt DateTime @updatedAt
+}
+
+model PlatformAdmin {
+  id        String            @id @default(cuid())
+  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String            @unique
+  role      PlatformAdminRole @default(OPERATOR)
+  createdAt DateTime          @default(now())
 }

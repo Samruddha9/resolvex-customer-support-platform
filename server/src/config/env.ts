@@ -83,6 +83,23 @@ export const env = {
   // the shared env surface documents the full §12 table.
   workerStaleMs: positiveIntEnv("WORKER_STALE_MS", 60_000),
   scanDrainTimeoutMs: positiveIntEnv("SCAN_DRAIN_TIMEOUT_MS", 130_000),
+  // --- Phase 7A S2c outbox worker config surface ---
+  // Dedicated outbox worker (worker:outbox). Heartbeat cadence reuses
+  // WORKER_HEARTBEAT_MS; the claim lease is the fixed
+  // OUTBOX_DEFAULT_LEASE_MS protocol constant — no lease env var.
+  // OUTBOX_WORKER_ID optionally pins a stable worker identity across
+  // restarts (empty ⇒ outbox-{hostname}-{pid}); all values validated.
+  outboxWorkerId: process.env.OUTBOX_WORKER_ID ?? "",
+  outboxPollIntervalMs: positiveIntEnv("OUTBOX_POLL_INTERVAL_MS", 1_000),
+  outboxClaimBatch: positiveIntEnv("OUTBOX_CLAIM_BATCH", 20),
+  outboxMaxConcurrent: positiveIntEnv("OUTBOX_MAX_CONCURRENT", 4),
+  outboxDrainTimeoutMs: positiveIntEnv("OUTBOX_DRAIN_TIMEOUT_MS", 30_000),
+  // --- Phase 7A S2d notification retention sweeper ---
+  // 90-day Notification purge cadence (API in-process, advisory-locked).
+  notificationRetentionSweepIntervalMs: positiveIntEnv(
+    "NOTIFICATION_RETENTION_SWEEP_INTERVAL_MS",
+    300_000
+  ),
 } as const;
 
 export const sessionTtlMs = env.sessionTtlDays * 24 * 60 * 60 * 1000;

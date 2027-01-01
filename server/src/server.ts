@@ -3,6 +3,7 @@ import { createApp } from "./app";
 import { env } from "./config/env";
 import { startUploadExpirySweeper } from "./modules/attachments/expiry-sweeper";
 import { startCleanupDriver } from "./modules/attachments/cleanup-driver";
+import { startNotificationRetentionSweeper } from "./modules/notifications/retention-sweeper";
 
 const app = createApp();
 
@@ -11,6 +12,8 @@ startUploadExpirySweeper();
 // Stage 6D.5 §8.3 — cleanup driver (S8/S9R dispatch, §8.4 physical plan,
 // §8.5 orphan discovery/backfill, §8.7 INFECTED purge).
 startCleanupDriver();
+// Phase 7A S2d — 90-day notification retention purge.
+startNotificationRetentionSweeper();
 
 app.listen(env.port, () => {
   console.log(`[ResolveX] Server listening on http://localhost:${env.port}`);

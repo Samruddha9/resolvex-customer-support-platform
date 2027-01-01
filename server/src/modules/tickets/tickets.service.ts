@@ -5,6 +5,7 @@ import type {
   TicketStatus,
 } from "@prisma/client";
 import { prisma } from "../../lib/prisma";
+import { appendTicketOutboxEvent } from "../../lib/outbox";
 import { nextTicketReference } from "../../lib/ticket-references";
 import { customerAccessTokenTtlMs } from "../../config/env";
 import { generateToken, hashToken } from "../../lib/tokens";
@@ -372,6 +373,18 @@ export async function createTicket(
         },
       });
 
+      // Phase 7A S2a (7A-02/7A-39): durable outbox event in the same tx.
+      await appendTicketOutboxEvent(tx, {
+        businessId,
+        ticketId: created.id,
+        type: "TICKET_CREATED",
+        payload: {
+          actorUserId,
+          customerId: customer.id,
+          assigneeMembershipId: input.assigneeId ?? null,
+        },
+      });
+
       return {
         ticket: created,
         access: {
@@ -528,6 +541,21 @@ async function transitionTicketField(
       },
     });
 
+    // Phase 7A S2a (7A-12/7A-28/7A-39): status transitions only — priority
+    // changes share this helper but are excluded from the event catalog.
+    if (audit.field === "status") {
+      await appendTicketOutboxEvent(tx, {
+        businessId,
+        ticketId: current.id,
+        type: "TICKET_STATUS_CHANGED",
+        payload: {
+          actorUserId,
+          from: prev as TicketStatus,
+          to: next as TicketStatus,
+        },
+      });
+    }
+
     return updated;
   });
 
@@ -607,6 +635,18 @@ export async function assignTicket(
           from: current.assigneeId,
           to: nextAssigneeId,
         },
+      },
+    });
+
+    // Phase 7A S2a (7A-13/7A-39): covers assign, reassign and unassign.
+    await appendTicketOutboxEvent(tx, {
+      businessId,
+      ticketId: current.id,
+      type: "TICKET_ASSIGNMENT_CHANGED",
+      payload: {
+        actorUserId,
+        fromAssigneeMembershipId: current.assigneeId,
+        toAssigneeMembershipId: nextAssigneeId,
       },
     });
 

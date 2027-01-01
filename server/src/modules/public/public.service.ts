@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import type { TicketCategory } from "@prisma/client";
 import { customerAccessTokenTtlMs } from "../../config/env";
 import { prisma } from "../../lib/prisma";
+import { appendTicketOutboxEvent } from "../../lib/outbox";
 import { generateToken, hashToken } from "../../lib/tokens";
 import { nextTicketReference } from "../../lib/ticket-references";
 import { AppError } from "../../middleware/error-handler";
@@ -227,6 +228,19 @@ async function submitOnce(
           accessLinkId: accessToken.id,
           source: "PORTAL_SUBMISSION",
         },
+      },
+    });
+
+    // Phase 7A S2a (7A-02/7A-28/7A-39): exactly one TICKET_CREATED event —
+    // the initial customer message is part of the submission, not a reply.
+    await appendTicketOutboxEvent(tx, {
+      businessId,
+      ticketId: ticket.id,
+      type: "TICKET_CREATED",
+      payload: {
+        actorUserId: null,
+        customerId,
+        assigneeMembershipId: null,
       },
     });
 

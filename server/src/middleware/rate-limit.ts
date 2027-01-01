@@ -28,6 +28,9 @@ export const customerLimiter = rateLimit({ ...base, limit: 60 });
 /** Limiter for ticket mutations (create, edit, status, priority, assignment, notes): 60 / 15 min / IP. */
 export const ticketLimiter = rateLimit({ ...base, limit: 60 });
 
+/** Limiter for staff notification read-state mutations (mark read / read-all): 60 / 15 min / IP. */
+export const notificationLimiter = rateLimit({ ...base, limit: 60 });
+
 /** Limiter for staff customer access-link issue/reissue/revoke: 30 / 15 min / IP. */
 export const accessLinkLimiter = rateLimit({ ...base, limit: 30 });
 

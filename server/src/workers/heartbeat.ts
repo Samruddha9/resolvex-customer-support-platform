@@ -52,18 +52,28 @@ export function startHeartbeat(opts: {
   intervalMs: number;
   store?: HeartbeatStore;
   anomaly?: AnomalyLogger;
-  /** Current scanner health snapshot; merged into metadata on every beat. */
-  metadataProvider?: () => ScannerHealthMetadata;
+  /** Current health snapshot; merged into metadata on every beat. */
+  metadataProvider?: () => unknown;
+  /** Metadata role tag; defaults to "scan-worker" (Phase 6D consumers). */
+  role?: string;
 }): HeartbeatHandle {
   const store = opts.store ?? (prisma as unknown as HeartbeatStore);
   const anomaly = opts.anomaly ?? (() => undefined);
-  const baseMetadata = { hostname: hostname(), pid: process.pid, role: "scan-worker" };
+  const baseMetadata = {
+    hostname: hostname(),
+    pid: process.pid,
+    role: opts.role ?? "scan-worker",
+  };
   let stopped = false;
   let beating = false;
   let inFlight: Promise<void> | null = null;
 
   const currentMetadata = (): Record<string, unknown> => {
-    let health: ScannerHealthMetadata = UNKNOWN_SCANNER_HEALTH;
+    // Health metadata merged on every beat; absent/throwing provider
+    // falls back to the safe UNKNOWN representation (Stage E contract —
+    // preserved for scan-worker consumers). Non-scanner workers pass a
+    // provider returning their own counters so no scanner fields leak.
+    let health: unknown = UNKNOWN_SCANNER_HEALTH;
     if (opts.metadataProvider) {
       try {
         health = opts.metadataProvider();
@@ -71,7 +81,11 @@ export function startHeartbeat(opts: {
         health = UNKNOWN_SCANNER_HEALTH;
       }
     }
-    return { ...baseMetadata, ...health };
+    const meta: Record<string, unknown> = { ...baseMetadata };
+    if (health !== null && typeof health === "object") {
+      Object.assign(meta, health as Record<string, unknown>);
+    }
+    return meta;
   };
 
   const write = (status: "ALIVE" | "STOPPED"): Promise<void> => {

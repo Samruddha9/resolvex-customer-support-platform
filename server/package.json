@@ -7,6 +7,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "worker:scan": "tsx src/workers/scan-worker.ts",
+    "worker:outbox": "tsx src/workers/outbox-worker.ts",
     "typecheck": "tsc --noEmit",
     "db:generate": "prisma generate",
     "db:validate": "prisma validate",
