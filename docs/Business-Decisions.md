@@ -1253,6 +1253,27 @@ On 30 December 2026 the project owner explicitly approved the following exact ei
 
 **Deferred (unchanged):** email notifications, Socket.IO/realtime updates, CLOSED ticket status — later phases only.
 
+### 8.40 Phase 7A S3 — Email Delivery System Contract and Owner Decisions
+
+**Status:** Contract frozen and owner-accepted. Baseline commit `c6a063d`. S3a implementation requires separate explicit owner authorization; approval of this administrative checkpoint does not authorize implementation; push requires separate authorization.
+
+**Authoritative contract:** `docs/phase-7a-s3-email-delivery-contract.md` contains the complete frozen technical contract (verified repository facts, bearer-token lifecycle, delivery-attempt protocol, lock graph, idempotency rules, privacy/retention matrix, stage plan, acceptance criteria). This section records the business decisions only.
+
+**Frozen decisions preserved:** verification requirements per email kind; essential classification never bypasses ownership verification; `NON_ESSENTIAL` suppression scope; 90-day delivery/attempt/webhook-event retention; at-least-once delivery semantics; irreversible business deletion; deactivated-business suppression; fencing-token worker-ownership semantics; access-link essentiality (7A-08).
+
+**Owner decisions approved for Phase 7A S3:**
+
+1. **D-A1 — Attempt lifecycle:** `IN_FLIGHT` is added to `EmailAttemptOutcome` (schema migration approved). Every provider call must have a previously committed `IN_FLIGHT` attempt row; abandoned rows are indeterminate intent records, never rewritten.
+2. **D-B1 — Null-email customers:** customers without an email address cannot exchange customer portal access tokens.
+3. **D-B3 — Webhook retention and suppression:** `EmailWebhookEvent` rows are retained 90 days then purged; `EmailSuppression` rows are exempt from time-based purge and survive business deletion.
+4. **D-B4 — Suppression hash strategy:** `EmailSuppression.emailHash` uses platform-wide keyed HMAC-SHA-256 over the normalized email, with versioned key management, restricted secure key storage, rotation with old-key retention, gapless migration, and cross-business and post-business-deletion matching (key management implemented at S3e).
+5. **D-B5 — Contract checkpoint:** approved for the local administrative checkpoint commit (Option A — this document set). The checkpoint commit does not authorize implementation.
+6. **D-C1 — Replacement-token source:** a dedicated `EMAIL_VERIFICATION_REPLACEMENT` value is added to `CustomerAccessSource` (schema enum migration approved).
+7. **D-C2 — Public submission response:** the response keeps an `access` object with `url: null`, `expiresAt`, and `delivery: "email"` when the credential is delivered by email only; no usable bearer credential is ever returned. Duplicate replay returns exactly `{ "duplicate": true, "message": "This submission has already been processed." }` with no ticket or access object. The public submission frontend must handle `url: null`.
+8. **D-E1 — Replacement eligibility:** verification-time replacement credentials are created for tickets that have at least one historical `CustomerAccessToken` row — exactly one replacement per eligible ticket per verification generation, regardless of prior token status.
+
+**Core security rule:** public ticket submission must never disclose a usable bearer credential, regardless of whether the matched customer is new, existing-unverified, or existing-verified. Raw access credentials are delivered only through the verified mailbox (or the authenticated staff channel after verification). Verification atomically revokes pre-verification credentials and issues replacement credentials per eligible ticket.
+
 ---
 
 ## 9. Implementation Priorities
