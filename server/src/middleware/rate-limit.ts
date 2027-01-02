@@ -43,6 +43,9 @@ export const customerLogoutLimiter = rateLimit({ ...base, limit: 30 });
 /** Limiter for public ticket submissions: 10 / 15 min / IP. */
 export const publicSubmissionLimiter = rateLimit({ ...base, limit: 10 });
 
+/** Limiter for public customer email verification: 10 / 15 min / IP. */
+export const publicVerificationLimiter = rateLimit({ ...base, limit: 10 });
+
 /** Limiter for customer ticket replies: 10 / 15 min / IP. */
 export const customerReplyLimiter = rateLimit({ ...base, limit: 10 });
 

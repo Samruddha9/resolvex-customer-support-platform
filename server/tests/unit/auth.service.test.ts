@@ -31,6 +31,28 @@ const prismaMock = vi.hoisted(() => ({
 
 vi.mock("../../src/lib/prisma", () => ({ prisma: prismaMock }));
 
+// Phase 7A S3d: forgotPassword now queues an EmailDelivery + secret.
+// Mock the delivery writer, secret crypto and keyring resolution so
+// this unit test stays focused on token semantics.
+vi.mock("../../src/lib/email-deliveries", () => ({
+  insertEmailDeliveryTx: vi.fn().mockResolvedValue({
+    inserted: true,
+    deliveryId: "del-1",
+  }),
+  insertEmailDeliverySecretTx: vi.fn().mockResolvedValue(undefined),
+  EmailDeliveryIntegrityError: class EmailDeliveryIntegrityError extends Error {},
+}));
+vi.mock("../../src/lib/email-secret-crypto", () => ({
+  encryptEmailSecret: vi.fn().mockReturnValue({
+    ciphertext: "ct",
+    nonce: "nn",
+    keyVersion: "v1",
+  }),
+}));
+vi.mock("../../src/integrations/email/runtime", () => ({
+  resolveEmailSecretKeyringFromEnv: vi.fn().mockReturnValue({ current: "v1" }),
+}));
+
 import {
   register,
   login,
@@ -178,7 +200,12 @@ describe("logout", () => {
 
 describe("forgotPassword", () => {
   it("creates a hashed, expiring token and returns a dev reset URL", async () => {
-    prismaMock.user.findUnique.mockResolvedValue({ id: "user-1", status: "ACTIVE" });
+    prismaMock.user.findUnique.mockResolvedValue({
+      id: "user-1",
+      status: "ACTIVE",
+      email: "priya@example.com",
+    });
+    prismaMock.passwordResetToken.create.mockResolvedValue({ id: "prt-1" });
     const result = await forgotPassword({ email: "priya@example.com" });
 
     expect(result.resetUrl).toContain("/reset-password?token=");

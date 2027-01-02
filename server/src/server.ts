@@ -4,6 +4,7 @@ import { env } from "./config/env";
 import { startUploadExpirySweeper } from "./modules/attachments/expiry-sweeper";
 import { startCleanupDriver } from "./modules/attachments/cleanup-driver";
 import { startNotificationRetentionSweeper } from "./modules/notifications/retention-sweeper";
+import { startEmailRetentionSweeper } from "./modules/email/retention-sweeper";
 
 const app = createApp();
 
@@ -14,6 +15,8 @@ startUploadExpirySweeper();
 startCleanupDriver();
 // Phase 7A S2d — 90-day notification retention purge.
 startNotificationRetentionSweeper();
+// Phase 7A S3f — 90-day email delivery/webhook-event/attempt retention purge.
+startEmailRetentionSweeper();
 
 app.listen(env.port, () => {
   console.log(`[ResolveX] Server listening on http://localhost:${env.port}`);

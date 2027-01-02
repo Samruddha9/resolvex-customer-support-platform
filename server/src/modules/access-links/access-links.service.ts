@@ -3,6 +3,8 @@ import type { AuditAction, CustomerAccessToken } from "@prisma/client";
 import { customerAccessTokenTtlMs } from "../../config/env";
 import { prisma } from "../../lib/prisma";
 import { generateToken, hashToken } from "../../lib/tokens";
+import { queueStaffAccessLinkEmailTx } from "../../lib/access-link-email";
+import { resolveEmailSecretKeyringFromEnv } from "../../integrations/email/runtime";
 import { AppError } from "../../middleware/error-handler";
 import {
   buildAccessUrl,
@@ -16,6 +18,7 @@ type Tx = Prisma.TransactionClient;
 interface LockedTicket {
   id: string;
   customerId: string;
+  reference: string;
 }
 
 function ticketNotFound(): AppError {
@@ -63,8 +66,8 @@ async function lockTicket(
   businessId: string,
   ticketId: string
 ): Promise<LockedTicket> {
-  const rows = await tx.$queryRaw<Array<{ id: string; customerId: string }>>`
-    SELECT id, "customerId"
+  const rows = await tx.$queryRaw<Array<{ id: string; customerId: string; reference: string }>>`
+    SELECT id, "customerId", "reference"
     FROM "Ticket"
     WHERE id = ${ticketId} AND "businessId" = ${businessId}
     FOR UPDATE
@@ -135,6 +138,56 @@ async function writeAudit(
   });
 }
 
+/**
+ * Phase 7A S3d (contract Rev 2.7 §3.4/§14.6): queues the
+ * CUSTOMER_ACCESS_LINK email for a staff-issued token when the
+ * customer is verified. Supplementary channel — skipped when email is
+ * unconfigured or the customer is unverified.
+ */
+async function queueAccessLinkEmail(
+  tx: Tx,
+  args: {
+    businessId: string;
+    ticket: LockedTicket;
+    accessTokenId: string;
+    rawToken: string;
+    tokenSource: "STAFF_ISSUED" | "STAFF_REISSUED";
+  }
+): Promise<void> {
+  const keyring = resolveEmailSecretKeyringFromEnv();
+  if (!keyring) return;
+  const [customer, business] = await Promise.all([
+    tx.customer.findFirst({
+      where: { id: args.ticket.customerId, businessId: args.businessId },
+      select: {
+        id: true,
+        email: true,
+        emailVerifiedEmail: true,
+        emailVerifiedAt: true,
+      },
+    }),
+    tx.business.findUnique({
+      where: { id: args.businessId },
+      select: { name: true },
+    }),
+  ]);
+  if (!customer) return;
+  await queueStaffAccessLinkEmailTx(tx, {
+    accessTokenId: args.accessTokenId,
+    rawToken: args.rawToken,
+    ticketId: args.ticket.id,
+    customerId: customer.id,
+    businessId: args.businessId,
+    customerEmail: customer.email,
+    customerEmailVerifiedEmail: customer.emailVerifiedEmail,
+    customerEmailVerifiedAt: customer.emailVerifiedAt,
+    businessName: business?.name ?? "ResolveX",
+    reference: args.ticket.reference,
+    secretKeyring: keyring,
+    tokenSource: args.tokenSource,
+  });
+}
+
 async function issueAccessLinkOnce(
   actorUserId: string,
   businessId: string,
@@ -168,6 +221,14 @@ async function issueAccessLinkOnce(
     await writeAudit(tx, businessId, actorUserId, "CUSTOMER_ACCESS_ISSUED", ticketId, {
       accessLinkId: link.id,
       source: "STAFF_ISSUED",
+    });
+
+    await queueAccessLinkEmail(tx, {
+      businessId,
+      ticket,
+      accessTokenId: link.id,
+      rawToken,
+      tokenSource: "STAFF_ISSUED",
     });
 
     return { link, rawToken };
@@ -238,6 +299,14 @@ async function reissueAccessLinkOnce(
       previousAccessTokenId: previous?.id ?? null,
       revokedSessionCount,
       source: "STAFF_REISSUED",
+    });
+
+    await queueAccessLinkEmail(tx, {
+      businessId,
+      ticket,
+      accessTokenId: link.id,
+      rawToken,
+      tokenSource: "STAFF_REISSUED",
     });
 
     return { link, rawToken };

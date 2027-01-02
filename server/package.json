@@ -14,7 +14,9 @@
     "db:migrate:dev": "prisma migrate dev",
     "db:studio": "prisma studio",
     "test": "vitest run --passWithNoTests",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "worker:email": "tsx src/workers/email-worker.ts",
+    "worker:webhooks": "tsx src/workers/webhook-worker.ts"
   },
   "dependencies": {
     "@fastify/busboy": "3.2.7",

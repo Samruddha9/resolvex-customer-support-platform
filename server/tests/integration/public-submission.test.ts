@@ -85,11 +85,6 @@ function validPayload(overrides: Record<string, unknown> = {}): {
   };
 }
 
-function rawTokenFromUrl(accessUrl: string): string {
-  const token = new URL(accessUrl).searchParams.get("token");
-  expect(token).toBeTruthy();
-  return token as string;
-}
 
 async function ticketByReference(businessId: string, reference: string) {
   return prisma.ticket.findFirstOrThrow({ where: { businessId, reference } });
@@ -114,8 +109,13 @@ describe("public ticket submission", () => {
     expect(ticketDto.subject).toBe("Need help");
     expect(ticketDto.category).toBe("TECHNICAL");
     expect(ticketDto.status).toBe("OPEN");
-    expect(res.body.access.url).toContain("/support/access?token=");
-    expect(Object.keys(res.body.access).sort()).toEqual(["expiresAt", "url"]);
+    // Phase 7A S3c (D-C2): the usable credential is never returned —
+    // url is always null and delivery is exclusively "email".
+    expect(res.body.access.url).toBeNull();
+    expect(res.body.access.delivery).toBe("email");
+    expect(Object.keys(res.body.access).sort()).toEqual(
+      ["delivery", "expiresAt", "url"].sort()
+    );
     const accessExpires = new Date(res.body.access.expiresAt as string).getTime();
     expect(accessExpires).toBeGreaterThan(Date.now() + 29 * DAY_MS);
     expect(accessExpires).toBeLessThan(Date.now() + 31 * DAY_MS);
@@ -148,12 +148,11 @@ describe("public ticket submission", () => {
     expect(message.userId).toBeNull();
     expect(message.body).toBe("Something is broken");
 
-    const rawToken = rawTokenFromUrl(res.body.access.url as string);
     const accessToken = await prisma.customerAccessToken.findFirstOrThrow({
       where: { ticketId: ticket.id },
     });
-    expect(accessToken.tokenHash).toBe(hashToken(rawToken));
-    expect(accessToken.tokenHash).not.toBe(rawToken);
+    // The raw token was never disclosed — only its hash is persisted.
+    expect(accessToken.tokenHash).toMatch(/^[0-9a-f]{64}$/);
     expect(accessToken.status).toBe("ACTIVE");
     expect(accessToken.source).toBe("PORTAL_SUBMISSION");
     expect(accessToken.customerId).toBe(customer.id);
@@ -178,8 +177,43 @@ describe("public ticket submission", () => {
       expect(audit.actorUserId).toBeNull();
     }
     const auditJson = JSON.stringify(audits.map((a) => a.metadata));
-    expect(auditJson).not.toContain(rawToken);
-    expect(auditJson).not.toContain(res.body.access.url);
+    expect(auditJson).not.toContain(accessToken.tokenHash);
+
+    // S3c unverified path: verification token + delivery + encrypted
+    // secret exist; NO access-link or confirmation delivery was created.
+    const verificationToken =
+      await prisma.customerEmailVerificationToken.findFirstOrThrow({
+        where: { customerId: customer.id, businessId },
+      });
+    expect(verificationToken.targetEmail).toBe("mixed@example.com");
+    expect(verificationToken.tokenHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(verificationToken.usedAt).toBeNull();
+    expect(verificationToken.invalidatedAt).toBeNull();
+
+    const deliveries = await prisma.emailDelivery.findMany({
+      where: { businessId },
+      select: {
+        id: true,
+        kind: true,
+        idempotencyKey: true,
+        ticketId: true,
+        templateData: true,
+      },
+    });
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0].kind).toBe("CUSTOMER_EMAIL_VERIFICATION");
+    expect(deliveries[0].idempotencyKey).toBe(
+      `email:verification:${customer.id}:${verificationToken.id}`
+    );
+    expect(deliveries[0].ticketId).toBeNull();
+    const secret = await prisma.emailDeliverySecret.findUniqueOrThrow({
+      where: { deliveryId: deliveries[0].id },
+    });
+    expect(secret.ciphertext.length).toBeGreaterThan(0);
+    // The raw verification token must not appear anywhere in templateData.
+    expect(JSON.stringify(deliveries[0].templateData)).not.toContain(
+      verificationToken.tokenHash
+    );
 
     const idempotency = await prisma.publicSubmissionIdempotency.findFirstOrThrow({
       where: { businessId, keyHash: hashToken(key) },
@@ -427,7 +461,8 @@ describe("public ticket submission", () => {
     expect(second.status).toBe(201);
     expect(second.body.ticket.reference).not.toBe(firstReference);
     expect("access" in second.body).toBe(true);
-    expect(second.body.access.url).toContain("/support/access?token=");
+    expect(second.body.access.url).toBeNull();
+    expect(second.body.access.delivery).toBe("email");
 
     const rows = await prisma.publicSubmissionIdempotency.findMany({
       where: { businessId },

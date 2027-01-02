@@ -79,11 +79,16 @@ async function createMembership(
 }
 
 async function createCustomer(businessId: string) {
+  // S3c / D-B1: exchange requires a verified email — fixtures create the
+  // customer already verified for their address.
+  const email = `cust-${suffix()}@example.test`;
   return prisma.customer.create({
     data: {
       businessId,
       name: `Customer ${suffix()}`,
-      email: `cust-${suffix()}@example.test`,
+      email,
+      emailVerifiedEmail: email,
+      emailVerifiedAt: new Date(),
     },
   });
 }
@@ -305,7 +310,7 @@ describe("outbox event creation — approved paths", () => {
 });
 
 describe("excluded mutation paths emit no events", () => {
-  it("priority change, generic update, note and staff reply create nothing", async () => {
+  it("priority change, generic update and note create nothing; staff reply emits STAFF_MESSAGE_CREATED (S3d)", async () => {
     const business = await createBusiness();
     const owner = await createMembership(business.id, "OWNER");
     const customer = await createCustomer(business.id);
@@ -340,7 +345,16 @@ describe("excluded mutation paths emit no events", () => {
     const after = await prisma.notificationOutboxEvent.count({
       where: { ticketId },
     });
-    expect(after).toBe(1);
+    // TICKET_CREATED + STAFF_MESSAGE_CREATED (Phase 7A S3d — staff
+    // replies now emit an outbox event for the customer email leg).
+    expect(after).toBe(2);
+    const staffEvents = await prisma.notificationOutboxEvent.findMany({
+      where: { ticketId, type: "STAFF_MESSAGE_CREATED" },
+    });
+    expect(staffEvents).toHaveLength(1);
+    expect(staffEvents[0].payload).toMatchObject({
+      actorUserId: owner.userId,
+    });
   });
 
   it("no-op status/assignment updates emit nothing", async () => {

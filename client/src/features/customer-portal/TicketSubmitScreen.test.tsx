@@ -24,8 +24,9 @@ const CREATED = {
     updatedAt: "2026-12-31T00:00:00.000Z",
   },
   access: {
-    url: "http://localhost:5173/support/access?token=raw-secret-token",
+    url: null,
     expiresAt: "2027-01-30T00:00:00.000Z",
+    delivery: "email" as const,
   },
 };
 
@@ -77,7 +78,7 @@ describe("TicketSubmitScreen", () => {
     expect(submitTicket).not.toHaveBeenCalled();
   });
 
-  it("submits the real payload and shows the one-time access URL", async () => {
+  it("submits the real payload and shows the check-your-email confirmation", async () => {
     submitTicket.mockResolvedValue(CREATED);
     const user = userEvent.setup();
     renderScreen("acme-support");
@@ -100,30 +101,19 @@ describe("TicketSubmitScreen", () => {
     expect(
       await screen.findByText(/Request received — Reference RX-00420/)
     ).toBeInTheDocument();
+    // Phase 7A S3c (D-C2/D4): url is null — email confirmation only,
+    // no copy/open link controls.
     expect(
-      screen.getByRole("button", { name: "Copy tracking link" })
+      screen.getByText(/Check your email — we sent a secure tracking link/)
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Open secure link" })
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: "Copy tracking link" })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Open secure link" })
+    ).not.toBeInTheDocument();
     // The form is replaced — no second submission is possible.
     expect(screen.queryByLabelText("Full name")).not.toBeInTheDocument();
-  });
-
-  it("navigates through the secure access exchange when opening the link", async () => {
-    submitTicket.mockResolvedValue(CREATED);
-    const user = userEvent.setup();
-    renderScreen();
-    await fillValidForm(user);
-    await user.click(screen.getByRole("button", { name: "Submit request" }));
-
-    await user.click(
-      await screen.findByRole("button", { name: "Open secure link" })
-    );
-    await waitFor(() =>
-      expect(window.location.pathname).toBe("/support/access")
-    );
-    expect(window.location.search).toBe("?token=raw-secret-token");
   });
 
   it("reuses the same idempotency key for an identical retry", async () => {

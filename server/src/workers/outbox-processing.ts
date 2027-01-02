@@ -41,8 +41,9 @@
  */
 
 import { Prisma } from "@prisma/client";
-import type { NotificationType } from "@prisma/client";
+import type { NotificationType, OutboxEventType } from "@prisma/client";
 import { prisma } from "../lib/prisma";
+import { createActivityEmailDeliveriesTx } from "../lib/activity-emails";
 import {
   finalizeOutboxEvent,
   type Db,
@@ -112,6 +113,9 @@ interface ParsedPayload {
   /** Membership ids to resolve as assignee recipients (processed
    *  differently per event type — see resolveRecipients). */
   assigneeMembershipIds: string[];
+  /** TICKET_STATUS_CHANGED transition facts (S3d activity emails). */
+  statusFrom?: string;
+  statusTo?: string;
 }
 
 function parsePayload(
@@ -134,6 +138,13 @@ function parsePayload(
       reqString(p.customerId, "customerId");
       reqString(p.messageId, "messageId");
       return { actorUserId: null, assigneeMembershipIds: [] };
+    case "STAFF_MESSAGE_CREATED":
+      // S3d: staff reply — no staff notification fan-out; drives the
+      // customer-facing CUSTOMER_STAFF_REPLY email delivery only.
+      return {
+        actorUserId: reqString(p.actorUserId, "actorUserId"),
+        assigneeMembershipIds: [],
+      };
     case "TICKET_ASSIGNMENT_CHANGED":
       return {
         actorUserId: reqString(p.actorUserId, "actorUserId"),
@@ -149,7 +160,12 @@ function parsePayload(
       reqString(p.actorUserId, "actorUserId");
       reqString(p.from, "from");
       reqString(p.to, "to");
-      return { actorUserId: p.actorUserId as string, assigneeMembershipIds: [] };
+      return {
+        actorUserId: p.actorUserId as string,
+        assigneeMembershipIds: [],
+        statusFrom: p.from as string,
+        statusTo: p.to as string,
+      };
     default:
       throw new DeterministicEventError(`unknown outbox event type: ${type}`);
   }
@@ -293,17 +309,22 @@ export async function processOutboxClaimTx(
   // 4. Payload + recipients + idempotent fan-out + fenced finalize.
   const parsed = parsePayload(ev.type, ev.payload);
   const notificationType = NOTIFICATION_TYPE[ev.type];
-  if (!notificationType) {
+  // STAFF_MESSAGE_CREATED is a known type with no staff notification
+  // mapping — it exists solely to drive the customer email delivery.
+  if (!notificationType && ev.type !== "STAFF_MESSAGE_CREATED") {
     throw new DeterministicEventError(`unmapped outbox event type: ${ev.type}`);
   }
-  const userIds = await resolveRecipients(tx, {
-    businessId: ev.businessId,
-    ticketId: ev.ticketId,
-    type: ev.type,
-    parsed,
-  });
 
-  if (userIds.size > 0) {
+  const userIds = notificationType
+    ? await resolveRecipients(tx, {
+        businessId: ev.businessId,
+        ticketId: ev.ticketId,
+        type: ev.type,
+        parsed,
+      })
+    : new Set<string>();
+
+  if (userIds.size > 0 && notificationType) {
     await tx.notification.createMany({
       data: [...userIds].map((userId) => ({
         businessId: ev.businessId,
@@ -315,6 +336,29 @@ export async function processOutboxClaimTx(
       skipDuplicates: true,
     });
   }
+
+  // Phase 7A S3d (D1): activity EmailDelivery rows in the SAME tx —
+  // staff kinds reuse the resolved recipient set; customer kinds resolve
+  // the ticket's customer. All rows are QUEUED; send-time gates run in
+  // the S3b email worker. Idempotency keys are event-scoped.
+  const notificationRows = userIds.size
+    ? await tx.notification.findMany({
+        where: { eventId: ev.id },
+        select: { id: true, userId: true },
+      })
+    : [];
+  await createActivityEmailDeliveriesTx(tx, {
+    eventId: ev.id,
+    type: ev.type as OutboxEventType,
+    businessId: ev.businessId,
+    ticketId: ev.ticketId,
+    statusFrom: parsed.statusFrom,
+    statusTo: parsed.statusTo,
+    staffUserIds: [...userIds],
+    notificationIdByUserId: new Map(
+      notificationRows.map((n) => [n.userId, n.id])
+    ),
+  });
 
   const done = await finalizeOutboxEvent(tx, {
     eventId: ev.id,

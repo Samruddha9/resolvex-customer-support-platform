@@ -6,6 +6,7 @@ import { prisma } from "../../src/lib/prisma";
 import { generateToken, hashToken } from "../../src/lib/tokens";
 import { env } from "../../src/config/env";
 import { createTestApp, uniqueClientIp } from "../helpers/app";
+import { markCustomerVerified } from "../helpers/verified-portal";
 import {
   trackCreatedUser,
   trackCreatedBusiness,
@@ -84,9 +85,16 @@ async function registerOwner(overrides: Record<string, unknown> = {}) {
 }
 
 async function createCustomer(ownerAgent: Agent, name = `Customer ${suffix()}`) {
-  const res = await send(ownerAgent, "post", "/api/v1/customers", { name });
+  // Phase 7A S3c / D-B1: exchange requires a verified email — fixtures
+  // create customers with an email and mark the verified state directly.
+  const res = await send(ownerAgent, "post", "/api/v1/customers", {
+    name,
+    email: `cust-${suffix()}@example.com`,
+  });
   expect(res.status).toBe(201);
-  return res.body.customer.customerId as string;
+  const customerId = res.body.customer.customerId as string;
+  await markCustomerVerified(customerId);
+  return customerId;
 }
 
 async function createTicket(agent: Agent, customerId: string) {

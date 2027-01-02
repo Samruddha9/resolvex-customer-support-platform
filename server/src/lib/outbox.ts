@@ -35,6 +35,13 @@ export interface CustomerMessageCreatedOutboxPayload {
   messageId: string;
 }
 
+/** Phase 7A S3d — staff public reply; drives CUSTOMER_STAFF_REPLY email
+ *  only (no staff notification fan-out). */
+export interface StaffMessageCreatedOutboxPayload {
+  actorUserId: string;
+  messageId: string;
+}
+
 export interface TicketAssignmentChangedOutboxPayload {
   actorUserId: string;
   /** Membership id before the change; null when previously unassigned. */
@@ -52,6 +59,7 @@ export interface TicketStatusChangedOutboxPayload {
 export interface OutboxEventPayloads {
   TICKET_CREATED: TicketCreatedOutboxPayload;
   CUSTOMER_MESSAGE_CREATED: CustomerMessageCreatedOutboxPayload;
+  STAFF_MESSAGE_CREATED: StaffMessageCreatedOutboxPayload;
   TICKET_ASSIGNMENT_CHANGED: TicketAssignmentChangedOutboxPayload;
   TICKET_STATUS_CHANGED: TicketStatusChangedOutboxPayload;
 }

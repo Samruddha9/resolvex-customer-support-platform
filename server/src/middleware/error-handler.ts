@@ -17,6 +17,21 @@ export function errorHandler(
   res: Response,
   _next: NextFunction
 ): void {
+  // Body-parser size/parse failures (e.g. webhook express.raw limit) —
+  // mapped before the generic 500 so oversized payloads get 413 (§15.2).
+  const errType = (err as { type?: string } | null)?.type;
+  if (errType === "entity.too.large") {
+    res.status(413).json({
+      error: { code: "PAYLOAD_TOO_LARGE", message: "Request body is too large." },
+    });
+    return;
+  }
+  if (errType === "entity.parse.failed") {
+    res.status(400).json({
+      error: { code: "PAYLOAD_INVALID", message: "Request body could not be parsed." },
+    });
+    return;
+  }
   if (err instanceof AppError) {
     res.status(err.statusCode).json({
       error: { code: err.code, message: err.message },

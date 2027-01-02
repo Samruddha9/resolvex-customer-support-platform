@@ -28,12 +28,17 @@ export interface PublicTicketDto {
   updatedAt: string;
 }
 
-/** 201 response: new ticket plus the one-time access URL and its expiry. */
+/**
+ * 201 response: new ticket plus delivery metadata. Phase 7A S3c (D-C2):
+ * the usable access URL is never returned — `url` is always null and the
+ * credential arrives exclusively by email (`delivery: "email"`).
+ */
 export interface PublicSubmissionCreated {
   ticket: PublicTicketDto;
   access: {
-    url: string;
+    url: string | null;
     expiresAt: string;
+    delivery: "email";
   };
 }
 
@@ -46,3 +51,8 @@ export interface PublicSubmissionDuplicate {
 export type PublicSubmissionResponse =
   | PublicSubmissionCreated
   | PublicSubmissionDuplicate;
+
+/** POST .../verify-email — Phase 7A S3c outcomes. */
+export interface VerifyEmailResponse {
+  outcome: "VERIFIED" | "ALREADY_VERIFIED";
+}

@@ -3,6 +3,7 @@ import { customerSessionTtlMs } from "../../config/env";
 import { prisma } from "../../lib/prisma";
 import { appendTicketOutboxEvent } from "../../lib/outbox";
 import { generateToken, hashToken } from "../../lib/tokens";
+import { normalizeEmailAddress } from "../../lib/email-recipient-hash";
 import { AppError } from "../../middleware/error-handler";
 import { revokeCustomerSessionByTokenHash } from "../customer-auth/customer-auth.service";
 import type { CustomerAuthContext } from "../customer-auth/customer-auth.service";
@@ -50,6 +51,14 @@ function sessionConflict(): AppError {
   );
 }
 
+function emailUnverified(): AppError {
+  return new AppError(
+    403,
+    "EMAIL_UNVERIFIED",
+    "Please verify your email address before accessing the portal."
+  );
+}
+
 function isTokenHashUniqueViolation(err: unknown): boolean {
   if (
     !(err instanceof Prisma.PrismaClientKnownRequestError) ||
@@ -87,7 +96,13 @@ async function exchangeOnce(
     });
     const customer = await tx.customer.findUnique({
       where: { id: accessToken.customerId },
-      select: { id: true, businessId: true },
+      select: {
+        id: true,
+        businessId: true,
+        email: true,
+        emailVerifiedEmail: true,
+        emailVerifiedAt: true,
+      },
     });
 
     const consistent =
@@ -99,6 +114,17 @@ async function exchangeOnce(
       customer.id === accessToken.customerId &&
       customer.businessId === ticket.businessId;
     if (!consistent) throw invalidAccessLink();
+
+    // Phase 7A S3c / D-B1 (contract §3.3): portal sessions require a
+    // verified email that still matches the customer's current address.
+    // Runs after token consistency checks, before session creation.
+    const verified =
+      customer.email !== null &&
+      customer.emailVerifiedAt !== null &&
+      customer.emailVerifiedEmail !== null &&
+      normalizeEmailAddress(customer.emailVerifiedEmail) ===
+        normalizeEmailAddress(customer.email);
+    if (!verified) throw emailUnverified();
 
     const rawSessionToken = generateToken();
     const sessionExpiresAt = new Date(now.getTime() + customerSessionTtlMs);

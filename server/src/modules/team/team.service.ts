@@ -11,6 +11,14 @@ import { generateToken, hashToken } from "../../lib/tokens";
 import { hashPassword, verifyPassword } from "../../lib/passwords";
 import { env } from "../../config/env";
 import { AppError } from "../../middleware/error-handler";
+import { encryptEmailSecret } from "../../lib/email-secret-crypto";
+import {
+  EmailDeliveryIntegrityError,
+  insertEmailDeliverySecretTx,
+  insertEmailDeliveryTx,
+} from "../../lib/email-deliveries";
+import { resolveEmailSecretKeyringFromEnv } from "../../integrations/email/runtime";
+import { normalizeEmailAddress } from "../../lib/email-recipient-hash";
 import type {
   AcceptInvitationInput,
   CreateInvitationInput,
@@ -117,6 +125,60 @@ function invitationInvalid(): AppError {
 function isUniqueViolation(err: unknown): boolean {
   return (
     err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002"
+  );
+}
+
+/**
+ * Phase 7A S3d — TEAM_INVITATION delivery (contract Rev 2.7 §14.5,
+ * the ONLY approved recipient-verification bootstrap exception).
+ * recipientUserId is the existing account's id when one exists, else
+ * null — the gate then applies normally to existing users. The raw
+ * invitation token exists only inside EmailDeliverySecret. The
+ * idempotency key embeds the current tokenHash so every resend/rotation
+ * produces a distinct delivery while retries stay idempotent.
+ */
+async function queueTeamInvitationDeliveryTx(
+  tx: Prisma.TransactionClient,
+  args: {
+    invitationId: string;
+    businessId: string;
+    email: string;
+    recipientUserId: string | null;
+    tokenHash: string;
+    rawToken: string;
+  }
+): Promise<void> {
+  const secretKeyring = resolveEmailSecretKeyringFromEnv();
+  if (!secretKeyring) {
+    throw new AppError(
+      500,
+      "EMAIL_DELIVERY_UNAVAILABLE",
+      "Email delivery is not configured."
+    );
+  }
+  const business = await tx.business.findUnique({
+    where: { id: args.businessId },
+    select: { name: true },
+  });
+  const delivery = await insertEmailDeliveryTx(tx, {
+    idempotencyKey: `email:team-invitation:${args.invitationId}:${args.tokenHash}`,
+    kind: "TEAM_INVITATION",
+    businessId: args.businessId,
+    recipientEmail: args.email,
+    recipientUserId: args.recipientUserId,
+    templateId: "team-invitation",
+    templateVersion: "v1",
+    templateData: { businessName: business?.name ?? "ResolveX" },
+  });
+  if (!delivery.inserted) {
+    throw new EmailDeliveryIntegrityError(
+      "team-invitation delivery idempotency conflict"
+    );
+  }
+  await insertEmailDeliverySecretTx(
+    tx,
+    delivery.deliveryId,
+    encryptEmailSecret(args.rawToken, secretKeyring)
   );
 }
 
@@ -263,6 +325,16 @@ export async function createInvitation(
         },
       });
 
+      // Phase 7A S3d: TEAM_INVITATION delivery, atomic with creation.
+      await queueTeamInvitationDeliveryTx(tx, {
+        invitationId: created.id,
+        businessId,
+        email,
+        recipientUserId: existingUser?.id ?? null,
+        tokenHash,
+        rawToken,
+      });
+
       return created;
     });
 
@@ -367,6 +439,21 @@ export async function resendInvitation(
         targetId: current.id,
         metadata: { email: current.email, role: INVITATION_ROLE },
       },
+    });
+
+    // Phase 7A S3d: rotation-safe delivery — the new tokenHash makes the
+    // idempotency key distinct from every prior resend.
+    const invitee = await tx.user.findUnique({
+      where: { email: current.email },
+      select: { id: true },
+    });
+    await queueTeamInvitationDeliveryTx(tx, {
+      invitationId: current.id,
+      businessId: current.businessId,
+      email: current.email,
+      recipientUserId: invitee?.id ?? null,
+      tokenHash,
+      rawToken,
     });
 
     return {
@@ -653,18 +740,46 @@ export async function acceptInvitation(
       if (input.mode === "existing") {
         const freshUser = await tx.user.findUnique({
           where: { id: existingUser!.id },
-          select: { id: true, email: true, name: true, status: true },
+          select: {
+            id: true,
+            email: true,
+            name: true,
+            status: true,
+            emailVerifiedEmail: true,
+            emailVerifiedAt: true,
+          },
         });
         if (!freshUser || freshUser.status !== "ACTIVE") {
           throw new AppError(403, "ACCOUNT_DEACTIVATED", "This account has been deactivated.");
         }
         acceptedUser = freshUser;
+
+        // Phase 7A S3d (contract Rev 2.7 §14.2): successful invitation
+        // acceptance proves mailbox possession — mark the email verified.
+        // Only the accepting user is affected; unrelated users untouched.
+        const verifiedEmail = normalizeEmailAddress(freshUser.email);
+        const alreadyVerified =
+          freshUser.emailVerifiedAt !== null &&
+          normalizeEmailAddress(freshUser.emailVerifiedEmail ?? "") ===
+            verifiedEmail;
+        if (!alreadyVerified) {
+          await tx.user.update({
+            where: { id: freshUser.id },
+            data: {
+              emailVerifiedEmail: verifiedEmail,
+              emailVerifiedAt: new Date(),
+            },
+          });
+        }
       } else {
         acceptedUser = await tx.user.create({
           data: {
             email,
             name: input.name.trim(),
             passwordHash: passwordHash!,
+            // Proven mailbox possession via the emailed invitation link.
+            emailVerifiedEmail: normalizeEmailAddress(email),
+            emailVerifiedAt: new Date(),
           },
           select: { id: true, email: true, name: true, status: true },
         });

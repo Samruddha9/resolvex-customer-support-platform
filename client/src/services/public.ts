@@ -2,6 +2,7 @@ import { apiFetch } from "./api";
 import type {
   PublicSubmissionInput,
   PublicSubmissionResponse,
+  VerifyEmailResponse,
 } from "../types/public";
 
 /**
@@ -23,6 +24,21 @@ export const publicService = {
         body: input,
         headers: { "Idempotency-Key": idempotencyKey },
       }
+    );
+  },
+
+  /**
+   * Phase 7A S3c — consumes a customer email-verification token. The raw
+   * token arrives via the emailed link's query param and is sent once;
+   * it is never stored client-side.
+   */
+  verifyEmail(
+    businessSlug: string,
+    token: string
+  ): Promise<VerifyEmailResponse> {
+    return apiFetch<VerifyEmailResponse>(
+      `/public/businesses/${encodeURIComponent(businessSlug)}/verify-email`,
+      { body: { token } }
     );
   },
 };

@@ -14,6 +14,7 @@ import SupportPortalScreen from "../features/customer-portal/SupportPortalScreen
 import TicketSubmitScreen from "../features/customer-portal/TicketSubmitScreen";
 import TicketTrackingScreen from "../features/customer-portal/TicketTrackingScreen";
 import CustomerAccessScreen from "../features/customer-portal/CustomerAccessScreen";
+import VerifyEmailScreen from "../features/customer-portal/VerifyEmailScreen";
 import CustomerManagementScreen from "../features/customers/CustomerManagementScreen";
 import TeamManagementScreen from "../features/team/TeamManagementScreen";
 import ReportsScreen from "../features/reports/ReportsScreen";
@@ -52,6 +53,7 @@ export const routes: RouteDef[] = [
   { path: "/support/access", layout: "portal", component: CustomerAccessScreen },
   { path: "/support/:businessSlug", layout: "portal", component: SupportPortalScreen },
   { path: "/support/:businessSlug/submit", layout: "portal", component: TicketSubmitScreen },
+  { path: "/support/:businessSlug/verify-email", layout: "portal", component: VerifyEmailScreen },
   { path: "/support/ticket/:ticketId", layout: "portal", component: TicketTrackingScreen },
 
   // Fallback

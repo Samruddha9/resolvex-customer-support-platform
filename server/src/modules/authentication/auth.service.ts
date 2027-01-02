@@ -6,6 +6,13 @@ import { hashPassword, verifyPassword } from "../../lib/passwords";
 import { uniqueWorkspaceSlug } from "../../lib/slugs";
 import { env, resetTokenTtlMs } from "../../config/env";
 import { AppError } from "../../middleware/error-handler";
+import { encryptEmailSecret } from "../../lib/email-secret-crypto";
+import {
+  EmailDeliveryIntegrityError,
+  insertEmailDeliverySecretTx,
+  insertEmailDeliveryTx,
+} from "../../lib/email-deliveries";
+import { resolveEmailSecretKeyringFromEnv } from "../../integrations/email/runtime";
 import type {
   RegisterInput,
   LoginInput,
@@ -141,7 +148,7 @@ export async function forgotPassword(
   const email = input.email.toLowerCase();
   const user = await prisma.user.findUnique({
     where: { email },
-    select: { id: true, status: true },
+    select: { id: true, status: true, email: true },
   });
 
   // Always succeed silently — never reveal whether the email exists.
@@ -150,22 +157,57 @@ export async function forgotPassword(
   }
 
   const rawToken = generateToken();
-  const now = new Date();
+  // S3d: the reset credential is only usable if the delivery can be
+  // queued — fail closed when the secret keyring is unconfigured.
+  const secretKeyring = resolveEmailSecretKeyringFromEnv();
+  if (!secretKeyring) {
+    throw new AppError(
+      500,
+      "EMAIL_DELIVERY_UNAVAILABLE",
+      "Email delivery is not configured."
+    );
+  }
 
-  await prisma.$transaction([
+  await prisma.$transaction(async (tx) => {
+    const now = new Date();
     // Invalidate all previous unused tokens for this user.
-    prisma.passwordResetToken.updateMany({
+    await tx.passwordResetToken.updateMany({
       where: { userId: user.id, usedAt: null },
       data: { usedAt: now },
-    }),
-    prisma.passwordResetToken.create({
+    });
+    const token = await tx.passwordResetToken.create({
       data: {
         userId: user.id,
         tokenHash: hashToken(rawToken),
         expiresAt: new Date(now.getTime() + resetTokenTtlMs),
       },
-    }),
-  ]);
+    });
+
+    // Phase 7A S3d (contract Rev 2.7 §14): PASSWORD_RESET delivery.
+    // recipientUserId is always set — the §5 recipientVerified gate
+    // applies (unverified staff ⇒ SUPPRESSED; no bare-email bypass).
+    // The raw token exists only inside EmailDeliverySecret.
+    const delivery = await insertEmailDeliveryTx(tx, {
+      idempotencyKey: `email:password-reset:${token.id}`,
+      kind: "PASSWORD_RESET",
+      businessId: null,
+      recipientEmail: user.email,
+      recipientUserId: user.id,
+      templateId: "password-reset",
+      templateVersion: "v1",
+      templateData: {},
+    });
+    if (!delivery.inserted) {
+      throw new EmailDeliveryIntegrityError(
+        "password-reset delivery idempotency conflict"
+      );
+    }
+    await insertEmailDeliverySecretTx(
+      tx,
+      delivery.deliveryId,
+      encryptEmailSecret(rawToken, secretKeyring)
+    );
+  });
 
   // Development/test only: expose the reset URL in the response.
   // Never exposed in production (approved Decision 10).

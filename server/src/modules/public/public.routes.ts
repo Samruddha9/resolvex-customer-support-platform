@@ -1,7 +1,9 @@
 import { Router, Request, Response, NextFunction } from "express";
 import type { z } from "zod";
 import { parseBody } from "../../lib/validate";
-import { publicSubmissionLimiter } from "../../middleware/rate-limit";
+import { publicSubmissionLimiter, publicVerificationLimiter } from "../../middleware/rate-limit";
+import { verifyEmailSchema } from "../verification/verification.schemas";
+import * as verificationController from "../verification/verification.controller";
 import {
   parseIdempotencyKey,
   publicBusinessParamsSchema,
@@ -71,4 +73,13 @@ publicRouter.post(
   validateIdempotencyKey,
   validate(publicSubmissionSchema),
   publicController.submit
+);
+
+publicRouter.post(
+  "/businesses/:businessSlug/verify-email",
+  publicVerificationLimiter,
+  validateParams(publicBusinessParamsSchema),
+  resolveBusiness,
+  validate(verifyEmailSchema),
+  verificationController.verifyEmail
 );

@@ -1,7 +1,6 @@
 import { useRef, useState, type FormEvent } from "react";
-import { CheckCircle2, Copy, ExternalLink, Send, ShieldCheck } from "lucide-react";
+import { CheckCircle2, MailCheck, Send, ShieldCheck } from "lucide-react";
 import { CustomerPortalLayout } from "../../layouts/CustomerPortalLayout";
-import { useNavigate } from "../../app/navigation";
 import { Button } from "../../components/ui/Button";
 import { Input, Select, Textarea } from "../../components/ui/controls";
 import { ApiError } from "../../services/api";
@@ -27,8 +26,6 @@ type SubmitState =
   | {
       kind: "created";
       ticket: PublicSubmissionCreated["ticket"];
-      accessUrl: string;
-      accessExpiresAt: string;
     }
   | { kind: "duplicate" };
 
@@ -41,15 +38,6 @@ function FieldError({ message }: { message?: string }) {
   );
 }
 
-function accessLinkPath(accessUrl: string): string {
-  try {
-    const url = new URL(accessUrl);
-    return `${url.pathname}${url.search}`;
-  } catch {
-    return accessUrl;
-  }
-}
-
 /**
  * Public customer ticket submission (Phase 6E). Posts to
  * POST /api/v1/public/businesses/:businessSlug/tickets with a per-payload
@@ -60,14 +48,12 @@ export default function TicketSubmitScreen({ params }: ScreenProps) {
   const businessSlug = params.businessSlug ?? "";
   const businessName = businessDisplayName(businessSlug);
   const homePath = `/support/${encodeURIComponent(businessSlug)}`;
-  const navigate = useNavigate();
 
   const [values, setValues] = useState<SubmissionFormValues>(EMPTY_SUBMISSION_FORM);
   const [errors, setErrors] = useState<SubmissionFormErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [state, setState] = useState<SubmitState>({ kind: "idle" });
-  const [copied, setCopied] = useState(false);
 
   // One idempotency key per distinct payload signature: identical retries
   // (network failure, double submit, reverting to an earlier payload) replay
@@ -105,12 +91,9 @@ export default function TicketSubmitScreen({ params }: ScreenProps) {
       if ("duplicate" in result) {
         setState({ kind: "duplicate" });
       } else {
-        setState({
-          kind: "created",
-          ticket: result.ticket,
-          accessUrl: result.access.url,
-          accessExpiresAt: result.access.expiresAt,
-        });
+        // Phase 7A S3c (D-C2/D4): access.url is always null — the secure
+        // tracking link is delivered exclusively by email.
+        setState({ kind: "created", ticket: result.ticket });
       }
     } catch (err) {
       if (err instanceof ApiError) {
@@ -135,15 +118,6 @@ export default function TicketSubmitScreen({ params }: ScreenProps) {
     }
   };
 
-  const copyAccessUrl = async (url: string) => {
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
-  };
-
   const created = state.kind === "created" ? state : null;
 
   return (
@@ -161,8 +135,8 @@ export default function TicketSubmitScreen({ params }: ScreenProps) {
             Submit a support request
           </h1>
           <p className="font-body text-body-md text-secondary-text">
-            No account required. Fill out the form below and we will issue your
-            secure tracking link right away.
+            No account required. Fill out the form below and we will email
+            your secure tracking link right away.
           </p>
         </header>
 
@@ -202,32 +176,23 @@ export default function TicketSubmitScreen({ params }: ScreenProps) {
               </h2>
             </div>
             <p className="font-body text-body-md text-status-resolved-text">
-              Save your secure tracking link below — it is shown only once and
-              opens your ticket conversation directly.
+              Check your email — we sent a secure tracking link to the
+              address you provided. Open it to view replies and continue the
+              conversation. The link is delivered only by email.
             </p>
-            <div className="flex flex-col sm:flex-row gap-space-2">
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => void copyAccessUrl(created.accessUrl)}
-              >
-                <Copy className="w-4 h-4" aria-hidden="true" />
-                <span>{copied ? "Copied" : "Copy tracking link"}</span>
-              </Button>
-              <Button
-                size="sm"
-                onClick={() => navigate(accessLinkPath(created.accessUrl))}
-              >
-                <ExternalLink className="w-4 h-4" aria-hidden="true" />
-                <span>Open secure link</span>
-              </Button>
+            <div className="flex items-center gap-space-2 rounded bg-card px-space-4 py-space-3">
+              <MailCheck
+                className="w-4 h-4 text-primary shrink-0"
+                aria-hidden="true"
+              />
+              <p className="font-support text-support-sm text-on-card">
+                Reference{" "}
+                <span className="font-medium tabular-nums">
+                  {created.ticket.reference}
+                </span>{" "}
+                · quote it if you contact support.
+              </p>
             </div>
-            <p className="font-support text-support-sm text-status-resolved-text">
-              Reference{" "}
-              <span className="font-medium tabular-nums">{created.ticket.reference}</span>{" "}
-              · tracking link expires{" "}
-              {new Date(created.accessExpiresAt).toLocaleDateString()}
-            </p>
           </div>
         )}
 

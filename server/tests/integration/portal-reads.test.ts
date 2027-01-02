@@ -5,6 +5,7 @@ import type { Agent } from "supertest";
 import { prisma } from "../../src/lib/prisma";
 import { env } from "../../src/config/env";
 import { createTestApp, uniqueClientIp } from "../helpers/app";
+import { submitVerifyAndExchange } from "../helpers/verified-portal";
 import {
   trackCreatedUser,
   trackCreatedBusiness,
@@ -13,7 +14,6 @@ import {
 } from "../helpers/db";
 
 const ALLOWED_ORIGIN = "http://localhost:5173";
-const EXCHANGE_PATH = "/api/v1/portal/session/exchange";
 
 let app: Express;
 
@@ -65,10 +65,34 @@ function validPayload(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function rawTokenFromUrl(accessUrl: string): string {
-  const token = new URL(accessUrl).searchParams.get("token");
-  expect(token).toBeTruthy();
-  return token as string;
+/** Creates a business, submits a public ticket, verifies the customer
+ *  email, exchanges the emailed access link for a session (S3c flow). */
+async function createPortalSession(
+  payloadOverrides: Record<string, unknown> = {}
+): Promise<PortalSession> {
+  const owner = await registerOwner();
+  const businessId = owner.res.body.business.id as string;
+  const slug = owner.res.body.business.slug as string;
+  const userId = owner.res.body.user.id as string;
+
+  const { exchange, ticketId, customerId } = await submitVerifyAndExchange(
+    app,
+    {
+      slug,
+      payload: validPayload(payloadOverrides),
+      idempotencyKey: idemKey(),
+    }
+  );
+  expect(exchange.status).toBe(200);
+
+  return {
+    ticketId,
+    sessionToken: sessionCookieToken(exchange),
+    businessId,
+    customerId,
+    userId,
+    agent: owner.agent,
+  };
 }
 
 function sessionCookieToken(res: request.Response): string {
@@ -91,46 +115,6 @@ interface PortalSession {
   customerId: string;
   userId: string;
   agent: Agent;
-}
-
-/** Creates a business, submits a public ticket, exchanges the access URL for a session. */
-async function createPortalSession(
-  payloadOverrides: Record<string, unknown> = {}
-): Promise<PortalSession> {
-  const owner = await registerOwner();
-  const businessId = owner.res.body.business.id as string;
-  const slug = owner.res.body.business.slug as string;
-  const userId = owner.res.body.user.id as string;
-
-  const submit = await request(app)
-    .post(`/api/v1/public/businesses/${slug}/tickets`)
-    .set("Origin", ALLOWED_ORIGIN)
-    .set("X-Forwarded-For", uniqueClientIp())
-    .set("Idempotency-Key", idemKey())
-    .send(validPayload(payloadOverrides));
-  expect(submit.status).toBe(201);
-
-  const accessToken = rawTokenFromUrl(submit.body.access.url as string);
-  const exchange = await request(app)
-    .post(EXCHANGE_PATH)
-    .set("Origin", ALLOWED_ORIGIN)
-    .set("X-Forwarded-For", uniqueClientIp())
-    .send({ token: accessToken });
-  expect(exchange.status).toBe(200);
-
-  const ticketId = exchange.body.ticketId as string;
-  const customer = await prisma.customer.findFirstOrThrow({
-    where: { businessId },
-  });
-
-  return {
-    ticketId,
-    sessionToken: sessionCookieToken(exchange),
-    businessId,
-    customerId: customer.id,
-    userId,
-    agent: owner.agent,
-  };
 }
 
 function portalGet(path: string, sessionToken?: string) {

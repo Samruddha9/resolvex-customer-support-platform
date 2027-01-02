@@ -10,6 +10,10 @@ import { prisma } from "../../src/lib/prisma";
 import { env } from "../../src/config/env";
 import { createTestApp, uniqueClientIp } from "../helpers/app";
 import {
+  markCustomerVerified,
+  submitVerifyAndExchange,
+} from "../helpers/verified-portal";
+import {
   trackCreatedUser,
   trackCreatedBusiness,
   cleanupTrackedRecords,
@@ -144,9 +148,10 @@ async function promoteToClean(attachmentId: string, businessId: string): Promise
 }
 
 // ---------------------------------------------------------------------------
-// Portal session helpers (public submission → exchange)
+// Portal session helpers (public submission → verify → emailed link → exchange)
 // ---------------------------------------------------------------------------
 
+// Staff-issued access URLs still carry the raw token (unchanged flow).
 function rawTokenFromUrl(accessUrl: string): string {
   const token = new URL(accessUrl).searchParams.get("token");
   expect(token).toBeTruthy();
@@ -174,31 +179,25 @@ interface PortalSession {
 async function createPortalSession(): Promise<PortalSession> {
   const ws = await registerOwner();
   const slug = (await prisma.business.findUniqueOrThrow({ where: { id: ws.businessId } })).slug;
-  const submit = await request(app)
-    .post(`/api/v1/public/businesses/${slug}/tickets`)
-    .set("Origin", ALLOWED_ORIGIN)
-    .set("X-Forwarded-For", uniqueClientIp())
-    .set("Idempotency-Key", idemKey())
-    .send({
-      name: "Portal Customer",
-      email: `pc-${suffix()}@example.com`,
-      subject: "Portal ticket",
-      description: "portal desc",
-    });
-  expect(submit.status).toBe(201);
-  const accessToken = rawTokenFromUrl(submit.body.access.url as string);
-  const exchange = await request(app)
-    .post("/api/v1/portal/session/exchange")
-    .set("Origin", ALLOWED_ORIGIN)
-    .set("X-Forwarded-For", uniqueClientIp())
-    .send({ token: accessToken });
+  const { exchange, ticketId, customerId } = await submitVerifyAndExchange(
+    app,
+    {
+      slug,
+      idempotencyKey: idemKey(),
+      payload: {
+        name: "Portal Customer",
+        email: `pc-${suffix()}@example.com`,
+        subject: "Portal ticket",
+        description: "portal desc",
+      },
+    }
+  );
   expect(exchange.status).toBe(200);
-  const customer = await prisma.customer.findFirstOrThrow({ where: { businessId: ws.businessId } });
   return {
-    ticketId: exchange.body.ticketId as string,
+    ticketId,
     sessionToken: sessionCookieToken(exchange),
     businessId: ws.businessId,
-    customerId: customer.id,
+    customerId,
     staffAgent: ws.agent,
     ownerUserId: ws.ownerUserId,
   };
@@ -938,6 +937,8 @@ describe("6D.6 §6 authorization gaps", () => {
     const otherCustomer = await prisma.customer.create({
       data: { businessId: session.businessId, name: "Other", email: `oc-${suffix()}@x.com` },
     });
+    // S3c / D-B1: exchange requires verified email.
+    await markCustomerVerified(otherCustomer.id);
     const otherTicket = await prisma.ticket.create({
       data: {
         businessId: session.businessId,

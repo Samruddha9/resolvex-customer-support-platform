@@ -1276,6 +1276,58 @@ On 30 December 2026 the project owner explicitly approved the following exact ei
 
 ---
 
+### 8.41 Phase 7A S3d — Remaining Email Delivery Wiring Decisions
+
+**Status:** Owner-approved 2027-01-02. Implements contract Rev 2.7 §14. S3a/S3b/S3c remain accepted; no prior decisions reopened.
+
+1. **D1 — Activity delivery architecture:** activity `EmailDelivery` records are created inside `processOutboxClaimTx` alongside notification fan-out, reusing existing recipient resolution and `EmailDelivery.notificationId`; no request-handler email sends; no duplicated recipient resolution.
+2. **D2 — Staff recipient verification:** genuine verification required. Staff emails are marked verified only on proven mailbox possession (successful invitation acceptance). Registration alone never verifies; no bare-`recipientEmail` bypass except the TEAM_INVITATION exception; staff-activity and `PASSWORD_RESET` deliveries remain subject to the `recipientVerified` gate.
+3. **D3 — Staff reply event:** `STAFF_MESSAGE_CREATED` added to `OutboxEventType` via additive migration; staff replies emit it atomically; it drives `CUSTOMER_STAFF_REPLY` only (no staff notifications).
+4. **D4 — Staff verification flow deferred:** `STAFF_EMAIL_VERIFICATION` producer/flow deferred; production template registered only; no deliveries of that kind until a genuine mechanism exists.
+5. **D5 — Templates:** one versioned production template per remaining `EmailKind`; S3c templates unchanged; allowlisted minimal `templateData`.
+6. **D6 — Staff activity recipients:** reuse notification recipient resolution exactly — ACTIVE OWNERs + current assignee, actor excluded.
+7. **TEAM_INVITATION-only bootstrap exception:** `TEAM_INVITATION` may be sent to the supplied invitation address with `recipientUserId = null` when no `User` exists (user id when one does). Raw token only via `EmailDeliverySecret`; rotation-safe idempotency keys; acceptance proves mailbox possession. No other kind is excepted.
+
+**Frozen contract reference:** `docs/phase-7a-s3-email-delivery-contract.md` Rev 2.7 §14.
+
+---
+
+### 8.42 Phase 7A S3e — Webhooks & Suppression Decisions
+
+**Status:** Owner-approved 2027-01-02. Implements contract Rev 3.1 §15 (Rev 3.0 Option-B + Rev 2.9/2.8 clarifications + Rev 3.1 audit F-1/F-2 clarifications same date; clarifications, not new decisions). S3a–S3d remain accepted; no prior decisions reopened. S3f owns execution of the 90-day `EmailWebhookEvent` purge; S3e persists events only.
+
+1. **D1 — Processing architecture:** `POST /api/v1/webhooks/resend` verifies the signature on the raw body, persists one `EmailWebhookEvent` (`providerEventId` = `svix-id`, `ON CONFLICT` dedup), and returns 2xx without performing suppression writes. A dedicated claimed worker (claim/fencing/lease/retry mirroring the S3b protocols already provisioned on `EmailWebhookEvent`) performs suppression processing asynchronously; exhausted events end `FAILED` visibly.
+2. **D2 — Webhook authentication:** Resend/Svix verification is mandatory before trusting payload fields — `svix-id`/`svix-timestamp`/`svix-signature` headers, signed content `${id}.${timestamp}.${rawBody}`, HMAC-SHA256 with the base64-decoded `whsec_` secret, any-`v1` signature match, bounded timestamp tolerance, constant-time compare. Raw body via `express.raw` ahead of `express.json`; `RESEND_WEBHOOK_SECRET` unset ⇒ 503 fail-closed; no per-IP rate limiter (signature is the abuse boundary); identical auth-failure responses (no oracle).
+3. **D3 — Event policy:** `email.bounced` is evaluated by bounce classification — **Permanent** ⇒ `BOUNCE` suppression; **Transient** and **Undetermined** (incl. absent/unrecognized classification, fail-safe) ⇒ no permanent suppression; `email.complained` ⇒ `COMPLAINT` suppression; `delivered`/`sent`/`delivery_delayed`/`opened`/`clicked`/`failed`/`received` and unknown types ⇒ recorded, no suppression. `SuppressionReason` remains `BOUNCE`/`COMPLAINT` only; unsubscribes are out of scope. **Rev 3.1 (audit F-1):** the bounce-classification field is read from the authenticated payload **at ingestion** (the only point it exists — payload persistence and new columns are prohibited); the decision persists via initial status (`RECEIVED`=qualifying, `IGNORED`=non-qualifying) and the worker maps stored `eventType`→reason. All Rev 3.0 classification outcomes unchanged.
+4. **D4 — No delivery-status reconciliation:** webhooks never mutate `EmailDelivery.status`/attempts/claim fields; suppression-only enforcement for future sends.
+5. **D5 — Suppression write lifecycle:** hash via `currentSuppressionHash` (current key version), `INSERT ... ON CONFLICT ("emailHash") DO NOTHING`; active conflict = no-op (first-writer-wins); lifted conflict = reactivate (clear `liftedAt`, new `reason`/`sourceEventId`/`createdAt`); `scope=NON_ESSENTIAL`; `sourceEventId` links the webhook event; missing/malformed hash keyring ⇒ fail closed (`FAILED`), never plaintext or unverifiable hashes. **Rev 3.1 (audit F-2):** delivery-linked writes always use the current key version at processing time; delivery-unlinked events may use the internally-computed ingest hash — permitted only because it was generated after successful webhook authentication; sender-supplied hashes are never trusted; historical versions must remain available; all-version lookups mandatory; missing historical keys fail closed. Narrow D5/D7 clarification, not a suppression-policy change.
+6. **D6 — Authorized manual lifting:** lifting is a manual operational DB action — **no public/staff endpoint** in S3e. Because `emailHash @unique` is per hash *value*, the lift MUST cover every retained key version: normalize the email, compute `suppressionLookupHashes` across all `EMAIL_HASH_KEYS` versions, and `UPDATE` all matching `liftedAt IS NULL` rows in one transaction (partial lifts prohibited). A subsequently processed independent qualifying event may reactivate per D5; replayed/duplicate webhook events can never reactivate (providerEventId dedup + terminal event status + atomic finalize, §15.5 step 6). Platform-wide by design. **Rev 3.0 (Option B, owner-approved):** a genuinely new qualifying event committing concurrently with or after the lift may create/reactivate suppression — intentional conservative behavior, not a partial lift; no advisory lock required; operator may re-lift after the concurrent event completes.
+7. **D7 — Hash key rotation:** write path uses `EMAIL_HASH_KEY_CURRENT` only; read path (`suppressionLookupHashes`) evaluates every configured `EMAIL_HASH_KEYS` version; old versions retained (append-only keyring); hashes under removed versions become unmatchable — documented operational invariant; platform-wide keyring survives business deletion (D-B4).
+8. **D8 — All-version lookup & concurrency:** every suppression check must evaluate all configured key versions; concurrent duplicate webhooks collapse via `providerEventId @unique`; concurrent suppression writes yield exactly one row via `emailHash @unique` + `ON CONFLICT`; claim fencing prevents double-processing; suppression committed after a delivery's Op2 prepare cannot stop that in-flight send (accepted §5 race); webhook processing locks are disjoint from the frozen §8 lock graph.
+
+**Schema/migration:** no new tables/columns; one additive `CREATE INDEX` on `EmailDelivery."providerMessageId"` permitted for webhook→delivery resolution.
+
+**Frozen contract reference:** `docs/phase-7a-s3-email-delivery-contract.md` Rev 3.1 §15.
+
+---
+
+### 8.43 Phase 7A S3f — Retention, Anonymization & Hardening Decisions
+
+**Status:** Owner-approved 2027-01-02. Implements contract Rev 3.2 §16. S3a–S3e (incl. Rev 3.1 F-1/F-2 clarifications and Rev 3.0 Option-B) remain accepted and frozen; no prior decisions reopened. **This approval freezes decisions only — S3f implementation is NOT authorized.**
+
+1. **D-S3f-1 — Anonymization trigger:** anonymization is exposed only as an operator-invoked internal function — no public endpoint, no tenant-facing UI, no automatic customer/user deletion integration. The field-level anonymization runs as one atomic transaction per §7, is safely repeatable, and records an operational audit event without retaining erased personal information. Future erasure workflows may invoke it.
+2. **D-S3f-2 — Purge eligibility:** `EmailDelivery` purges only terminal deliveries (`SENT`/`FAILED_PERMANENT`/`SUPPRESSED`) strictly older than 90 days, excluding `legalHold=true` and live-claimed rows — abandoned non-terminal rows are never purged for age. `EmailWebhookEvent` purges all persisted statuses strictly older than 90 days (`receivedAt` cutoff), excluding live-leased events; the boundary is unconditional for eligible events.
+3. **D-S3f-3 — Attempt retention:** attempts older than 90 days (`createdAt` cutoff) purge independently when the parent delivery is absent or not under legal hold; `legalHold=true` deliveries retain their attempts; delivery deletion still cascades attempts.
+4. **D-S3f-4 — Redaction format:** `recipientEmail`→`anonymized:<deliveryId>` — deterministic non-email sentinel; never a hash of the original; never produces an `EmailSuppression` entry.
+5. **D-S3f-5 — Hardening scope (exact):** (1) `anonymizedAt` protection in webhook suppression resolution — never hash a redacted `recipientEmail`, fall back to authenticated ingestion `emailHash` (Rev 3.1 F-2 trust boundary preserved), unresolvable ⇒ `IGNORED` without suppression; (2) structured retention/anonymization operational logging; (3) safe bounded batch processing and recovery; (4) regression/concurrency tests. Excluded: monitoring infrastructure, dashboards, alerting, unrelated refactoring.
+6. **D-S3f-6 — Sweeper placement/config:** email retention sweeper runs in the API process per the S2d precedent; dedicated transaction-scoped advisory lock **`6_421_008`** (notification key `6_421_007` not reused); batch 500, max 20 batches/cycle, default interval 300s via `EMAIL_RETENTION_SWEEP_INTERVAL_MS`.
+
+**Cross-cutting (frozen, unchanged):** strictly-older-than-90-days via UTC wall-digit comparison; cutoffs `createdAt`/`receivedAt`/`createdAt`; `EmailSuppression` never time-purged; `legalHold` covers purge and attempt retention; business-deletion cascade, webhook-event SetNull links, and `sourceEventId` SetNull preserved; suppression survives event purge and business deletion; all-version lookup, historical key retention, and Option-B lift semantics preserved; no weakening of fencing/retries/idempotency/auth.
+
+**Frozen contract reference:** `docs/phase-7a-s3-email-delivery-contract.md` Rev 3.2 §16.
+
+---
+
 ## 9. Implementation Priorities
 
 The following priorities reflect the project owner's approved direction:

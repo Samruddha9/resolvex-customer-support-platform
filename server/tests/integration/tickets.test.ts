@@ -5,6 +5,7 @@ import type { Agent } from "supertest";
 import { prisma } from "../../src/lib/prisma";
 import { hashToken } from "../../src/lib/tokens";
 import { createTestApp, uniqueClientIp } from "../helpers/app";
+import { markCustomerVerified } from "../helpers/verified-portal";
 import {
   trackCreatedUser,
   trackCreatedBusiness,
@@ -72,9 +73,15 @@ async function addAgent(ownerAgent: Agent, name = "Invited Agent") {
 }
 
 async function createCustomer(ownerAgent: Agent, name = `Customer ${suffix()}`) {
-  const res = await send(ownerAgent, "post", "/api/v1/customers", { name });
+  // S3c / D-B1: exchange requires verified email — fixtures mark it.
+  const res = await send(ownerAgent, "post", "/api/v1/customers", {
+    name,
+    email: `cust-${suffix()}@example.com`,
+  });
   expect(res.status).toBe(201);
-  return res.body.customer.customerId as string;
+  const customerId = res.body.customer.customerId as string;
+  await markCustomerVerified(customerId);
+  return customerId;
 }
 
 async function createTicket(

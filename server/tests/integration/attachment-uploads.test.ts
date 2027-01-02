@@ -11,6 +11,7 @@ import type { Request } from "express";
 import { prisma } from "../../src/lib/prisma";
 import { env } from "../../src/config/env";
 import { createTestApp, uniqueClientIp } from "../helpers/app";
+import { submitVerifyAndExchange } from "../helpers/verified-portal";
 import {
   trackCreatedUser,
   trackCreatedBusiness,
@@ -509,25 +510,21 @@ describe("6D.4 customer upload route", () => {
       await prisma.business.findUniqueOrThrow({ where: { id: ws.businessId } })
     ).slug;
 
-    // Public submission → access token → portal session.
-    const submit = await request(app)
-      .post(`/api/v1/public/businesses/${slug}/tickets`)
-      .set("Origin", ALLOWED_ORIGIN)
-      .set("X-Forwarded-For", uniqueClientIp())
-      .set("Idempotency-Key", idemKey())
-      .send({
-        name: "Portal Customer",
-        email: `portal-${suffix()}@example.com`,
-        subject: "Portal upload",
-        description: "portal description",
-      });
-    expect(submit.status).toBe(201);
-    const token = new URL(submit.body.access.url as string).searchParams.get("token")!;
-    const exchange = await request(app)
-      .post("/api/v1/portal/session/exchange")
-      .set("Origin", ALLOWED_ORIGIN)
-      .set("X-Forwarded-For", uniqueClientIp())
-      .send({ token });
+    // Public submission → email verification → emailed access link →
+    // portal session (Phase 7A S3c flow; access.url is always null).
+    const { exchange, ticketId, customerId } = await submitVerifyAndExchange(
+      app,
+      {
+        slug,
+        idempotencyKey: idemKey(),
+        payload: {
+          name: "Portal Customer",
+          email: `portal-${suffix()}@example.com`,
+          subject: "Portal upload",
+          description: "portal description",
+        },
+      }
+    );
     expect(exchange.status).toBe(200);
     const setCookie = exchange.headers["set-cookie"];
     const cookies = Array.isArray(setCookie) ? setCookie : [setCookie];
@@ -537,9 +534,8 @@ describe("6D.4 customer upload route", () => {
     const sessionToken = sessionCookie.match(
       new RegExp(`${env.customerSessionCookieName}=([^;]+)`)
     )![1];
-    const ticketId = exchange.body.ticketId as string;
-    const customer = await prisma.customer.findFirstOrThrow({
-      where: { businessId: ws.businessId },
+    const customer = await prisma.customer.findUniqueOrThrow({
+      where: { id: customerId },
     });
 
     const customerMessage = await prisma.message.create({

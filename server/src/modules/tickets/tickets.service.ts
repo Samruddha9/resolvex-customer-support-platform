@@ -9,6 +9,8 @@ import { appendTicketOutboxEvent } from "../../lib/outbox";
 import { nextTicketReference } from "../../lib/ticket-references";
 import { customerAccessTokenTtlMs } from "../../config/env";
 import { generateToken, hashToken } from "../../lib/tokens";
+import { queueStaffAccessLinkEmailTx } from "../../lib/access-link-email";
+import { resolveEmailSecretKeyringFromEnv } from "../../integrations/email/runtime";
 import { AppError } from "../../middleware/error-handler";
 import { buildAccessUrl } from "../access-links/access-links.dto";
 import {
@@ -294,7 +296,13 @@ export async function createTicket(
     const { ticket, access } = await prisma.$transaction(async (tx) => {
       const customer = await tx.customer.findFirst({
         where: { id: input.customerId, businessId },
-        select: { id: true, status: true },
+        select: {
+          id: true,
+          status: true,
+          email: true,
+          emailVerifiedEmail: true,
+          emailVerifiedAt: true,
+        },
       });
       if (!customer) throw customerNotFound();
       if (customer.status === "ARCHIVED") {
@@ -372,6 +380,33 @@ export async function createTicket(
           },
         },
       });
+
+      // Phase 7A S3d (contract Rev 2.7 §3.4/§14.6): email the access
+      // link when the customer is verified. Supplementary channel —
+      // skipped silently when email is unconfigured or the customer is
+      // unverified (staff still holds the URL; D-E1 covers later
+      // verification).
+      const accessLinkKeyring = resolveEmailSecretKeyringFromEnv();
+      if (accessLinkKeyring) {
+        const biz = await tx.business.findUnique({
+          where: { id: businessId },
+          select: { name: true },
+        });
+        await queueStaffAccessLinkEmailTx(tx, {
+          accessTokenId: accessToken.id,
+          rawToken: rawAccessToken,
+          ticketId: created.id,
+          customerId: customer.id,
+          businessId,
+          customerEmail: customer.email,
+          customerEmailVerifiedEmail: customer.emailVerifiedEmail,
+          customerEmailVerifiedAt: customer.emailVerifiedAt,
+          businessName: biz?.name ?? "ResolveX",
+          reference: created.reference,
+          secretKeyring: accessLinkKeyring,
+          tokenSource: "STAFF_CREATE",
+        });
+      }
 
       // Phase 7A S2a (7A-02/7A-39): durable outbox event in the same tx.
       await appendTicketOutboxEvent(tx, {
@@ -751,6 +786,15 @@ export async function createTicketMessage(
         targetId: ticketId,
         metadata: { messageId: message.id, senderType: "STAFF" },
       },
+    });
+
+    // Phase 7A S3d (contract Rev 2.7 §14.3): durable outbox event in the
+    // same tx — drives the customer-facing CUSTOMER_STAFF_REPLY email.
+    await appendTicketOutboxEvent(tx, {
+      businessId,
+      ticketId,
+      type: "STAFF_MESSAGE_CREATED",
+      payload: { actorUserId, messageId: message.id },
     });
 
     return toPortalMessageDto(message);
